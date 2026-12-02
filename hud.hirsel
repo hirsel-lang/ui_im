@@ -63,6 +63,19 @@ pub type MinimapMarker: codec {
     size: f32
 }
 
+/// Raster map layer for `minimap_frame`: texture `id` drawn over the whole minimap
+/// rect, multiplied by `tint`.
+pub type MinimapTexture: codec {
+    id: u32,
+    tint: ui_im.Color
+}
+
+/// Vector map shape for `minimap_frame`, in the same coordinates as the markers
+/// (mapped from `[world_min, world_max]`). `MinimapLine` thickness is in screen pixels.
+pub type MinimapShape =
+    MinimapRect(min: math3d.Vec2, max: math3d.Vec2, color: ui_im.Color)
+    | MinimapLine(a: math3d.Vec2, b: math3d.Vec2, thickness: f32, color: ui_im.Color)
+
 pub type SettingKind = ToggleSetting | SliderSetting(min_val: f32, max_val: f32) | ActionSetting
 
 pub type SettingItem {
@@ -560,12 +573,15 @@ pub fn compass(
     layout.pop_clip(mut ctx)
 }
 
-/// Renders a clipped minimap frame with map texture, player position + facing tick,
-/// and caller-supplied world-space markers mapped from `[world_min, world_max]`.
+/// Renders a clipped minimap frame: background, an optional tinted map texture,
+/// caller vector `shapes`, caller markers, the player position + facing tick, and
+/// the border. Shapes and markers use coordinates mapped from `[world_min, world_max]`
+/// onto the minimap rect and are clipped to it.
 pub fn minimap_frame(
     mut ctx: ui_im.UiContext,
     frame_rect: ui_im.Rect,
-    map_texture_id: u32,
+    texture: Option[MinimapTexture],
+    shapes: List[MinimapShape],
     player_pos: math3d.Vec2,
     player_heading_rad: f32,
     world_min: math3d.Vec2,
@@ -576,16 +592,10 @@ pub fn minimap_frame(
     draw.rect_filled(mut ctx, frame_rect, theme.panel_bg)
     let inner = layout.inset_rect(frame_rect, 2.0f32)
     let _ = layout.push_clip(mut ctx, inner)
-    draw.rect_textured(
-        mut ctx,
-        inner,
-        0.0f32,
-        0.0f32,
-        1.0f32,
-        1.0f32,
-        ui_im.color_rgba(255, 255, 255, 255),
-        map_texture_id,
-    )
+    match texture {
+        Some(t) => draw.rect_textured(mut ctx, inner, 0.0f32, 0.0f32, 1.0f32, 1.0f32, t.tint, t.id),
+        None => {},
+    }
     let span_x = world_max.x - world_min.x
     let span_y = world_max.y - world_min.y
     let inv_x = if float.gt(float.abs(span_x), 0.0001f32) {
@@ -597,6 +607,49 @@ pub fn minimap_frame(
         1.0f32 / span_y
     } else {
         0.0f32
+    }
+    let sn = list.len(shapes)
+    let mut si: u64 = 0
+    while si < sn {
+        match shapes[si] {
+            MinimapRect(min, max, color) => {
+                let ax = inner.x + (min.x - world_min.x) * inv_x * inner.w
+                let ay = inner.y + (min.y - world_min.y) * inv_y * inner.h
+                let bx = inner.x + (max.x - world_min.x) * inv_x * inner.w
+                let by = inner.y + (max.y - world_min.y) * inv_y * inner.h
+                let x0 = if float.lt(bx, ax) {
+                    bx
+                } else {
+                    ax
+                }
+                let y0 = if float.lt(by, ay) {
+                    by
+                } else {
+                    ay
+                }
+                draw.rect_filled(
+                    mut ctx,
+                    ui_im.rect(x0, y0, float.abs(bx - ax), float.abs(by - ay)),
+                    color,
+                )
+            },
+            MinimapLine(a, b, thickness, color) => {
+                draw.line_segment(
+                    mut ctx,
+                    math3d.Vec2(
+                        x: inner.x + (a.x - world_min.x) * inv_x * inner.w,
+                        y: inner.y + (a.y - world_min.y) * inv_y * inner.h,
+                    ),
+                    math3d.Vec2(
+                        x: inner.x + (b.x - world_min.x) * inv_x * inner.w,
+                        y: inner.y + (b.y - world_min.y) * inv_y * inner.h,
+                    ),
+                    thickness,
+                    color,
+                )
+            },
+        }
+        si = si + 1
     }
     let mn = list.len(markers)
     let mut i: u64 = 0

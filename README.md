@@ -9,7 +9,7 @@ Zero-allocation immediate-mode UI, HUD, and menu builder for Hirsel. Emits a fla
 - `font`: Signed-distance text (Chris Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007) with a documented binary metrics table codec, plus a built-in public-domain 8×8 ASCII bitmap font (`0x20..=0x7E`) and 128×64 RGBA8 atlas generator.
 - `layout`: Anchored rectangles, row/column containers, nested scissor clip stack, and persistent vertical scroll regions.
 - `widgets`: Labels (bitmap and SDF), panels, buttons, toggles, sliders, and virtualized row-range calculation.
-- `hud`: Generic HUD and menu builders — killfeed, squad list, sortable virtualized scoreboard for any caller-supplied row count, crosshair, compass, minimap frame, settings menu, and debug overlay with frame-time graphs.
+- `hud`: Generic HUD and menu builders — killfeed, squad list, sortable virtualized scoreboard for any caller-supplied row count, crosshair, compass, minimap frame, settings menu, and debug overlay with frame-time graphs. `hud.minimap_frame` takes an optional `MinimapTexture` (texture id and caller tint) and a list of vector `MinimapShape`s (`MinimapRect`, `MinimapLine`) in the markers' coordinates, which it maps onto the minimap rect and clips to it.
 
 ## Packed Draw-List Binary Format
 

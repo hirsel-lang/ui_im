@@ -46,8 +46,16 @@ pub type WidgetId: codec {
 }
 
 /// Nine-point viewport anchor for HUD elements and floating panels.
-pub type Anchor = TopLeft | TopCenter | TopRight | CenterLeft | Center | CenterRight | BottomLeft
-    | BottomCenter | BottomRight
+pub type Anchor =
+    TopLeft
+    | TopCenter
+    | TopRight
+    | CenterLeft
+    | Center
+    | CenterRight
+    | BottomLeft
+    | BottomCenter
+    | BottomRight
 
 /// Container flow axis.
 pub type LayoutDir = Row | Column

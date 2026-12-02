@@ -450,7 +450,8 @@ pub fn scoreboard_256_rows_sort_and_virtual_scroll() -> Result[(), String] {
     check_inside(ctx.draw_list, sb_rect)
 }
 
-/// bug: Hidden heap allocations during per-frame HUD or 256-row scoreboard rendering.
+/// bug: Hidden heap allocations during per-frame HUD (with a vector minimap) or
+///      256-row scoreboard rendering.
 /// oracle: Runs a warm-up frame, then executes both a full HUD frame and a 256-row
 ///         scoreboard frame inside `bound bytes 0` and requires zero bytes admitted.
 @test
@@ -496,6 +497,24 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
             pos: math3d.Vec2(x: 120.0f32, y: 180.0f32),
             color: ui_im.color_rgba(255, 80, 80, 255),
             size: 5.0f32,
+        ),
+    )
+    let mut map_shapes: List[hud.MinimapShape] = list.with_capacity(2)
+    list.push(
+        mut map_shapes,
+        MinimapRect(
+            min: math3d.Vec2(x: 16.0f32, y: 16.0f32),
+            max: math3d.Vec2(x: 300.0f32, y: 64.0f32),
+            color: ui_im.color_rgba(60, 70, 80, 255),
+        ),
+    )
+    list.push(
+        mut map_shapes,
+        MinimapLine(
+            a: math3d.Vec2(x: 0.0f32, y: 0.0f32),
+            b: math3d.Vec2(x: 200.0f32, y: 150.0f32),
+            thickness: 2.0f32,
+            color: ui_im.color_rgba(200, 200, 90, 255),
         ),
     )
     let mut settings: List[hud.SettingItem] = list.with_capacity(3)
@@ -559,7 +578,8 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
     hud.minimap_frame(
         mut ctx,
         ui_im.rect(20.0f32, 20.0f32, 200.0f32, 200.0f32),
-        3u32,
+        None,
+        map_shapes,
         math3d.Vec2(x: 100.0f32, y: 100.0f32),
         0.5f32,
         math3d.Vec2(x: 0.0f32, y: 0.0f32),
@@ -625,7 +645,8 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
         hud.minimap_frame(
             mut ctx,
             ui_im.rect(20.0f32, 20.0f32, 200.0f32, 200.0f32),
-            3u32,
+            None,
+            map_shapes,
             math3d.Vec2(x: 110.0f32, y: 120.0f32),
             0.75f32,
             math3d.Vec2(x: 0.0f32, y: 0.0f32),
@@ -677,6 +698,97 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
         },
         Error(_) => Error("frame allocated bytes under bound bytes 0"),
     }
+}
+
+fn check_vertex(
+    dl: ui_im.DrawList,
+    v: u64,
+    x: f32,
+    y: f32,
+    color: ui_im.Color,
+) -> Result[(), String] {
+    let p = draw.read_vertex_pos(dl, v)
+    if !float.eq(p.x, x) || !float.eq(p.y, y) {
+        return Error("minimap vertex position differs from the hand-derived position")
+    }
+    if draw.read_vertex_color(dl, v).rgba != color.rgba {
+        return Error("minimap vertex color differs from the caller color")
+    }
+    Ok(())
+}
+
+/// bug: The minimap texture ignores the caller tint, a vector shape is mapped to the
+///      wrong place, or a shape partly outside the minimap escapes its rect.
+/// oracle: Hand-derived positions: frame (10, 10, 132, 132) insets to (12, 12, 128, 128)
+///         and world [0, 64] maps at 2 px per unit, so the line (5, 5)-(15, 5) with
+///         thickness 2 is the quad (22, 21)-(42, 23) and the rect (40, 20)-(80, 30) is
+///         (92, 52)-(172, 72), clipped at the minimap edge x = 140.
+@test
+pub fn minimap_tint_and_clipped_vector_shapes() -> Result[(), String] {
+    let frame = ui_im.rect(10.0f32, 10.0f32, 132.0f32, 132.0f32)
+    let wmin = math3d.Vec2(x: 0.0f32, y: 0.0f32)
+    let wmax = math3d.Vec2(x: 64.0f32, y: 64.0f32)
+    let player = math3d.Vec2(x: 32.0f32, y: 32.0f32)
+    let no_markers: List[hud.MinimapMarker] = list.with_capacity(0)
+    let no_shapes: List[hud.MinimapShape] = list.with_capacity(0)
+    let inp = ui_im.empty_input()
+    // Textured: vertices 0..3 are the background, 4..7 the tinted texture quad.
+    let tint = ui_im.color_rgba(40, 200, 120, 180)
+    let mut ctx = ui_im.new_context(4096, 6144, 256, 64, 64)
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    hud.minimap_frame(
+        mut ctx,
+        frame,
+        Some(hud.MinimapTexture(id: 7u32, tint: tint)),
+        no_shapes,
+        player,
+        0.0f32,
+        wmin,
+        wmax,
+        no_markers,
+    )
+    ui_im.end_frame(mut ctx)
+    check_vertex(ctx.draw_list, 4, 12.0f32, 12.0f32, tint)?
+    check_vertex(ctx.draw_list, 5, 140.0f32, 12.0f32, tint)?
+    check_vertex(ctx.draw_list, 6, 140.0f32, 140.0f32, tint)?
+    check_vertex(ctx.draw_list, 7, 12.0f32, 140.0f32, tint)?
+    if draw.read_command(ctx.draw_list, 1).texture_id != 7u32 {
+        return Error("minimap texture quad is not drawn with the caller texture")
+    }
+    // Vector: no texture, so vertices 4..7 are the line and 8..11 the clipped rect.
+    let line_color = ui_im.color_rgba(250, 210, 30, 255)
+    let rect_color = ui_im.color_rgba(30, 90, 220, 255)
+    let mut shapes: List[hud.MinimapShape] = list.with_capacity(2)
+    list.push(
+        mut shapes,
+        MinimapLine(
+            a: math3d.Vec2(x: 5.0f32, y: 5.0f32),
+            b: math3d.Vec2(x: 15.0f32, y: 5.0f32),
+            thickness: 2.0f32,
+            color: line_color,
+        ),
+    )
+    list.push(
+        mut shapes,
+        MinimapRect(
+            min: math3d.Vec2(x: 40.0f32, y: 20.0f32),
+            max: math3d.Vec2(x: 80.0f32, y: 30.0f32),
+            color: rect_color,
+        ),
+    )
+    let mut vctx = ui_im.new_context(4096, 6144, 256, 64, 64)
+    ui_im.begin_frame(mut vctx, 640.0f32, 480.0f32, inp)
+    hud.minimap_frame(mut vctx, frame, None, shapes, player, 0.0f32, wmin, wmax, no_markers)
+    ui_im.end_frame(mut vctx)
+    check_vertex(vctx.draw_list, 4, 22.0f32, 21.0f32, line_color)?
+    check_vertex(vctx.draw_list, 5, 42.0f32, 21.0f32, line_color)?
+    check_vertex(vctx.draw_list, 6, 42.0f32, 23.0f32, line_color)?
+    check_vertex(vctx.draw_list, 7, 22.0f32, 23.0f32, line_color)?
+    check_vertex(vctx.draw_list, 8, 92.0f32, 52.0f32, rect_color)?
+    check_vertex(vctx.draw_list, 9, 140.0f32, 52.0f32, rect_color)?
+    check_vertex(vctx.draw_list, 10, 140.0f32, 72.0f32, rect_color)?
+    check_vertex(vctx.draw_list, 11, 92.0f32, 72.0f32, rect_color)?
+    Ok(())
 }
 
 /// bug: Corrupt SDF metrics binary encoding/decoding, wrong Chris Green screen-space
