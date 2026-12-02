@@ -1,0 +1,441 @@
+/// Packed draw-list encoding, decoding, scissor clipping, and 2D primitives.
+///
+/// Binary layout (little-endian throughout):
+/// - Vertex (24 bytes):
+///   `pos_x: f32`, `pos_y: f32`, `uv_x: f32`, `uv_y: f32`, `color: u32 (RGBA8)`, `flags: u32`.
+/// - Index (4 bytes): `u32` vertex index, 6 indices per quad (`0, 1, 2, 0, 2, 3`).
+/// - Command (32 bytes):
+///   `first_index: u32`, `index_count: u32`, `texture_id: u32`, `pipeline_mode: u32`,
+///   `clip_x: f32`, `clip_y: f32`, `clip_w: f32`, `clip_h: f32`.
+/// - Frame envelope header (32 bytes, optional single-blob packing via `pack_draw_list`):
+///   `magic: u32 ("UIM1")`, `version: u32 (1)`, `index_format: u32 (1=u32)`,
+///   `vertex_count: u32`, `index_count: u32`, `command_count: u32`,
+///   `viewport_w: f32`, `viewport_h: f32`.
+fn put_f32_le(mut out: Bytes, v: f32) {
+    list.put_word_le(mut out, float.to_bits32(v))
+}
+
+pub fn read_f32_le(buf: Bytes, at: u64) -> f32 noalloc {
+    let bits: u32 = list.word_le(buf, at)
+    float.from_bits32(bits)
+}
+
+fn rect_bits_eq(a: ui_im.Rect, b: ui_im.Rect) -> bool noalloc {
+    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
+        float.to_bits32(a.w) == float.to_bits32(b.w) && float.to_bits32(a.h) == float.to_bits32(b.h)
+}
+
+/// Encodes vertex flags: low 2 bits hold `pipeline_mode`, high 16 bits hold
+/// unsigned 8.8 fixed-point SDF screen-pixel range (`0` for non-SDF quads).
+pub fn make_vertex_flags(pipeline_mode: u32, sdf_px_range: f32) -> u32 noalloc {
+    let mode_bits = pipeline_mode & 0x3u32
+    let clamped = if float.lt(sdf_px_range, 0.0f32) {
+        0.0f32
+    } else if float.gt(sdf_px_range, 255.0f32) {
+        255.0f32
+    } else {
+        sdf_px_range
+    }
+    let fixed_r: Result[u32, FloatError] = float.to_int(float.round(clamped * 256.0f32))
+    let fixed: u32 = match fixed_r {
+        Ok(v) => v,
+        Error(_) => 0u32,
+    }
+    let capped = if fixed > 0xffffu32 {
+        0xffffu32
+    } else {
+        fixed
+    }
+    mode_bits | (capped << 16)
+}
+
+fn begin_or_extend_command(
+    mut dl: ui_im.DrawList,
+    texture_id: u32,
+    pipeline_mode: u32,
+    clip: ui_im.Rect,
+    added_indices: u32,
+) {
+    if dl.has_active_cmd && dl.last_texture_id == texture_id && dl.last_pipeline_mode ==
+        pipeline_mode && rect_bits_eq(dl.last_clip, clip) {
+        let last_cmd: u64 = int.widen(dl.command_count - 1u32)
+        let cmd_off = last_cmd * ui_im.COMMAND_STRIDE
+        let old_count: u32 = list.word_le(dl.commands, cmd_off + 4)
+        list.set_word_le(mut dl.commands, cmd_off + 4, old_count + added_indices)
+        return
+    }
+    let first_index = dl.index_count
+    list.put_word_le(mut dl.commands, first_index)
+    list.put_word_le(mut dl.commands, added_indices)
+    list.put_word_le(mut dl.commands, texture_id)
+    list.put_word_le(mut dl.commands, pipeline_mode)
+    put_f32_le(mut dl.commands, clip.x)
+    put_f32_le(mut dl.commands, clip.y)
+    put_f32_le(mut dl.commands, clip.w)
+    put_f32_le(mut dl.commands, clip.h)
+    dl.command_count = dl.command_count + 1u32
+    dl.last_texture_id = texture_id
+    dl.last_pipeline_mode = pipeline_mode
+    dl.last_clip = clip
+    dl.has_active_cmd = true
+}
+
+fn push_vertex(
+    mut dl: ui_im.DrawList,
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    rgba: u32,
+    flags: u32,
+) {
+    put_f32_le(mut dl.vertices, x)
+    put_f32_le(mut dl.vertices, y)
+    put_f32_le(mut dl.vertices, u)
+    put_f32_le(mut dl.vertices, v)
+    list.put_word_le(mut dl.vertices, rgba)
+    list.put_word_le(mut dl.vertices, flags)
+}
+
+/// Emits one axis-aligned quad clipped strictly against the active scissor
+/// rectangle, linearly interpolating UVs for any clipped edges.
+pub fn push_quad(
+    mut ctx: ui_im.UiContext,
+    r: ui_im.Rect,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    color: ui_im.Color,
+    texture_id: u32,
+    pipeline_mode: u32,
+    flags: u32,
+) {
+    if ui_im.rect_is_empty(r) {
+        return
+    }
+    let clip = ui_im.current_clip(ctx)
+    let clipped = ui_im.rect_intersect(r, clip)
+    if ui_im.rect_is_empty(clipped) {
+        return
+    }
+    // Proportional UV interpolation on clipped edges.
+    let inv_w = 1.0f32 / r.w
+    let inv_h = 1.0f32 / r.h
+    let tx0 = (clipped.x - r.x) * inv_w
+    let ty0 = (clipped.y - r.y) * inv_h
+    let tx1 = (clipped.x + clipped.w - r.x) * inv_w
+    let ty1 = (clipped.y + clipped.h - r.y) * inv_h
+    let cu0 = float.mul_add(u1 - u0, tx0, u0)
+    let cv0 = float.mul_add(v1 - v0, ty0, v0)
+    let cu1 = float.mul_add(u1 - u0, tx1, u0)
+    let cv1 = float.mul_add(v1 - v0, ty1, v0)
+    let x0 = clipped.x
+    let y0 = clipped.y
+    let x1 = clipped.x + clipped.w
+    let y1 = clipped.y + clipped.h
+    let base = ctx.draw_list.vertex_count
+    begin_or_extend_command(mut ctx.draw_list, texture_id, pipeline_mode, clip, 6u32)
+    push_vertex(mut ctx.draw_list, x0, y0, cu0, cv0, color.rgba, flags)
+    push_vertex(mut ctx.draw_list, x1, y0, cu1, cv0, color.rgba, flags)
+    push_vertex(mut ctx.draw_list, x1, y1, cu1, cv1, color.rgba, flags)
+    push_vertex(mut ctx.draw_list, x0, y1, cu0, cv1, color.rgba, flags)
+    list.put_word_le(mut ctx.draw_list.indices, base)
+    list.put_word_le(mut ctx.draw_list.indices, base + 1u32)
+    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
+    list.put_word_le(mut ctx.draw_list.indices, base)
+    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
+    list.put_word_le(mut ctx.draw_list.indices, base + 3u32)
+    ctx.draw_list.vertex_count = base + 4u32
+    ctx.draw_list.index_count = ctx.draw_list.index_count + 6u32
+}
+
+/// Emits a solid-colored axis-aligned rectangle clipped to the active scissor rect.
+pub fn rect_filled(mut ctx: ui_im.UiContext, r: ui_im.Rect, color: ui_im.Color) {
+    push_quad(
+        mut ctx,
+        r,
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        1.0f32,
+        color,
+        ui_im.TEXTURE_SOLID,
+        ui_im.PIPELINE_SOLID,
+        0u32,
+    )
+}
+
+/// Emits a stroked axis-aligned rectangle outline of thickness `thickness`.
+pub fn rect_stroke(
+    mut ctx: ui_im.UiContext,
+    r: ui_im.Rect,
+    thickness: f32,
+    color: ui_im.Color,
+) {
+    if ui_im.rect_is_empty(r) || float.le(thickness, 0.0f32) {
+        return
+    }
+    let t = if float.gt(thickness * 2.0f32, r.w) {
+        r.w * 0.5f32
+    } else if float.gt(thickness * 2.0f32, r.h) {
+        r.h * 0.5f32
+    } else {
+        thickness
+    }
+    // Top, bottom, left (inner), right (inner) so corners never overdraw.
+    rect_filled(mut ctx, ui_im.rect(r.x, r.y, r.w, t), color)
+    rect_filled(mut ctx, ui_im.rect(r.x, r.y + r.h - t, r.w, t), color)
+    let inner_h = r.h - t * 2.0f32
+    if float.gt(inner_h, 0.0f32) {
+        rect_filled(mut ctx, ui_im.rect(r.x, r.y + t, t, inner_h), color)
+        rect_filled(mut ctx, ui_im.rect(r.x + r.w - t, r.y + t, t, inner_h), color)
+    }
+}
+
+/// Emits a textured rectangle using `texture_id` and `PIPELINE_SOLID`.
+pub fn rect_textured(
+    mut ctx: ui_im.UiContext,
+    r: ui_im.Rect,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    tint: ui_im.Color,
+    texture_id: u32,
+) {
+    push_quad(mut ctx, r, u0, v0, u1, v1, tint, texture_id, ui_im.PIPELINE_SOLID, 0u32)
+}
+
+/// Emits an axis-aligned progress bar filled left-to-right by `fraction` in `[0, 1]`.
+pub fn progress_bar(
+    mut ctx: ui_im.UiContext,
+    r: ui_im.Rect,
+    fraction: f32,
+    bg: ui_im.Color,
+    fill: ui_im.Color,
+) {
+    let f = if float.lt(fraction, 0.0f32) {
+        0.0f32
+    } else if float.gt(fraction, 1.0f32) {
+        1.0f32
+    } else {
+        fraction
+    }
+    rect_filled(mut ctx, r, bg)
+    let fill_w = r.w * f
+    if float.gt(fill_w, 0.0f32) {
+        rect_filled(mut ctx, ui_im.rect(r.x, r.y, fill_w, r.h), fill)
+    }
+}
+
+/// Emits a clipped line segment between `a` and `b` using axis-aligned steps for
+/// horizontal/vertical segments or a clamped rotated quad for diagonal segments.
+pub fn line_segment(
+    mut ctx: ui_im.UiContext,
+    a: math3d.Vec2,
+    b: math3d.Vec2,
+    thickness: f32,
+    color: ui_im.Color,
+) {
+    if float.le(thickness, 0.0f32) {
+        return
+    }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let half = thickness * 0.5f32
+    if float.le(float.abs(dy), 0.001f32) {
+        let x0 = if float.lt(a.x, b.x) {
+            a.x
+        } else {
+            b.x
+        }
+        let w = float.abs(dx)
+        rect_filled(mut ctx, ui_im.rect(x0, a.y - half, w, thickness), color)
+        return
+    }
+    if float.le(float.abs(dx), 0.001f32) {
+        let y0 = if float.lt(a.y, b.y) {
+            a.y
+        } else {
+            b.y
+        }
+        let h = float.abs(dy)
+        rect_filled(mut ctx, ui_im.rect(a.x - half, y0, thickness, h), color)
+        return
+    }
+    // General segment: build a thin quad clamped strictly to the active scissor clip.
+    let len = float.sqrt(float.mul_add(dx, dx, dy * dy))
+    if float.le(len, 0.0001f32) {
+        return
+    }
+    let clip = ui_im.current_clip(ctx)
+    if ui_im.rect_is_empty(clip) {
+        return
+    }
+    let nx = (-dy / len) * half
+    let ny = (dx / len) * half
+    let cx0 = clip.x
+    let cy0 = clip.y
+    let cx1 = clip.x + clip.w
+    let cy1 = clip.y + clip.h
+    let p0x = clamp_f32(a.x + nx, cx0, cx1)
+    let p0y = clamp_f32(a.y + ny, cy0, cy1)
+    let p1x = clamp_f32(b.x + nx, cx0, cx1)
+    let p1y = clamp_f32(b.y + ny, cy0, cy1)
+    let p2x = clamp_f32(b.x - nx, cx0, cx1)
+    let p2y = clamp_f32(b.y - ny, cy0, cy1)
+    let p3x = clamp_f32(a.x - nx, cx0, cx1)
+    let p3y = clamp_f32(a.y - ny, cy0, cy1)
+    let base = ctx.draw_list.vertex_count
+    begin_or_extend_command(
+        mut ctx.draw_list,
+        ui_im.TEXTURE_SOLID,
+        ui_im.PIPELINE_SOLID,
+        clip,
+        6u32,
+    )
+    push_vertex(mut ctx.draw_list, p0x, p0y, 0.0f32, 0.0f32, color.rgba, 0u32)
+    push_vertex(mut ctx.draw_list, p1x, p1y, 1.0f32, 0.0f32, color.rgba, 0u32)
+    push_vertex(mut ctx.draw_list, p2x, p2y, 1.0f32, 1.0f32, color.rgba, 0u32)
+    push_vertex(mut ctx.draw_list, p3x, p3y, 0.0f32, 1.0f32, color.rgba, 0u32)
+    list.put_word_le(mut ctx.draw_list.indices, base)
+    list.put_word_le(mut ctx.draw_list.indices, base + 1u32)
+    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
+    list.put_word_le(mut ctx.draw_list.indices, base)
+    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
+    list.put_word_le(mut ctx.draw_list.indices, base + 3u32)
+    ctx.draw_list.vertex_count = base + 4u32
+    ctx.draw_list.index_count = ctx.draw_list.index_count + 6u32
+}
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 noalloc {
+    if float.lt(v, lo) {
+        lo
+    } else if float.gt(v, hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Reads command `index` from `dl.commands`.
+pub fn read_command(dl: ui_im.DrawList, index: u64) -> ui_im.DrawCommand noalloc {
+    let off = index * ui_im.COMMAND_STRIDE
+    ui_im.DrawCommand(
+        first_index: list.word_le(dl.commands, off),
+        index_count: list.word_le(dl.commands, off + 4),
+        texture_id: list.word_le(dl.commands, off + 8),
+        pipeline_mode: list.word_le(dl.commands, off + 12),
+        clip: ui_im.rect(
+            read_f32_le(dl.commands, off + 16),
+            read_f32_le(dl.commands, off + 20),
+            read_f32_le(dl.commands, off + 24),
+            read_f32_le(dl.commands, off + 28),
+        ),
+    )
+}
+
+/// Reads vertex position `(pos_x, pos_y)` for `vertex_index` from `dl.vertices`.
+pub fn read_vertex_pos(dl: ui_im.DrawList, vertex_index: u64) -> math3d.Vec2 noalloc {
+    let off = vertex_index * ui_im.VERTEX_STRIDE
+    math3d.Vec2(x: read_f32_le(dl.vertices, off), y: read_f32_le(dl.vertices, off + 4))
+}
+
+/// Reads vertex UV `(uv_x, uv_y)` for `vertex_index` from `dl.vertices`.
+pub fn read_vertex_uv(dl: ui_im.DrawList, vertex_index: u64) -> math3d.Vec2 noalloc {
+    let off = vertex_index * ui_im.VERTEX_STRIDE
+    math3d.Vec2(x: read_f32_le(dl.vertices, off + 8), y: read_f32_le(dl.vertices, off + 12))
+}
+
+/// Reads vertex RGBA color for `vertex_index` from `dl.vertices`.
+pub fn read_vertex_color(dl: ui_im.DrawList, vertex_index: u64) -> ui_im.Color noalloc {
+    let off = vertex_index * ui_im.VERTEX_STRIDE
+    ui_im.Color(rgba: list.word_le(dl.vertices, off + 16))
+}
+
+/// Reads vertex flags for `vertex_index` from `dl.vertices`.
+pub fn read_vertex_flags(dl: ui_im.DrawList, vertex_index: u64) -> u32 noalloc {
+    let off = vertex_index * ui_im.VERTEX_STRIDE
+    list.word_le(dl.vertices, off + 20)
+}
+
+/// Reads index `i` from `dl.indices`.
+pub fn read_index(dl: ui_im.DrawList, i: u64) -> u32 noalloc {
+    list.word_le(dl.indices, i * ui_im.INDEX_STRIDE)
+}
+
+/// Packs the entire draw list into a single contiguous `Bytes` frame blob:
+/// 32-byte header followed by `vertices`, `indices`, and `commands` bytes.
+pub fn pack_draw_list(mut out: Bytes, dl: ui_im.DrawList) {
+    list.clear(mut out)
+    list.put_word_le(mut out, ui_im.DRAW_LIST_MAGIC)
+    list.put_word_le(mut out, ui_im.DRAW_LIST_VERSION)
+    list.put_word_le(mut out, ui_im.INDEX_FORMAT_U32)
+    list.put_word_le(mut out, dl.vertex_count)
+    list.put_word_le(mut out, dl.index_count)
+    list.put_word_le(mut out, dl.command_count)
+    put_f32_le(mut out, dl.viewport_w)
+    put_f32_le(mut out, dl.viewport_h)
+    list.append(mut out, dl.vertices)
+    list.append(mut out, dl.indices)
+    list.append(mut out, dl.commands)
+}
+
+/// Zero-allocation ASCII integer formatting into a preallocated `Bytes` buffer.
+pub fn fmt_u64_into(mut out: Bytes, value: u64) {
+    if value == 0u64 {
+        list.push(mut out, b'0')
+        return
+    }
+    let start = list.len(out)
+    let mut n = value
+    while n > 0u64 {
+        let d: u8 = int.truncate(n % 10u64)
+        list.push(mut out, b'0' + d)
+        n = n / 10u64
+    }
+    let end = list.len(out)
+    let mut lo = start
+    let mut hi = end - 1
+    while lo < hi {
+        list.swap(mut out, lo, hi)
+        lo = lo + 1
+        hi = hi - 1
+    }
+}
+
+/// Zero-allocation signed ASCII integer formatting into `out`.
+pub fn fmt_i64_into(mut out: Bytes, value: i64) {
+    if value < 0i64 {
+        list.push(mut out, b'-')
+        let mag: u64 = if value == -9223372036854775808i64 {
+            9223372036854775808u64
+        } else {
+            int.truncate(-value)
+        }
+        fmt_u64_into(mut out, mag)
+    } else {
+        fmt_u64_into(mut out, int.truncate(value))
+    }
+}
+
+/// Zero-allocation fixed-point 1-decimal formatting (e.g. `16.7`) into `out`.
+pub fn fmt_f32_1_into(mut out: Bytes, value: f32) {
+    let neg = float.lt(value, 0.0f32)
+    let mag = float.abs(value)
+    if neg {
+        list.push(mut out, b'-')
+    }
+    let tenths_r: Result[u64, FloatError] = float.to_int(float.round(mag * 10.0f32))
+    let tenths: u64 = match tenths_r {
+        Ok(v) => v,
+        Error(_) => 0u64,
+    }
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    fmt_u64_into(mut out, whole)
+    list.push(mut out, b'.')
+    let d: u8 = int.truncate(frac)
+    list.push(mut out, b'0' + d)
+}

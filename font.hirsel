@@ -1,0 +1,541 @@
+/// Signed-distance text rendering (Chris Green, "Improved Alpha-Tested
+/// Magnification for Vector Textures and Special Effects", SIGGRAPH 2007)
+/// and a built-in public-domain 8x8 ASCII bitmap font for debug overlays.
+///
+/// SDF metrics binary table format (little-endian):
+/// - Header (32 bytes):
+///   `magic: u32 ("SDF1" = 0x31464453)`, `version: u32 (1)`,
+///   `glyph_count: u32`, `reserved: u32 (0)`,
+///   `atlas_width: f32`, `atlas_height: f32`, `em_size: f32`, `line_height: f32`,
+/// - Extra header (12 bytes, total 44 bytes):
+///   `ascent: f32`, `descent: f32`, `distance_range: f32` (spread in atlas texels).
+/// - Glyph records (`glyph_count` records sorted ascending by `codepoint`, 40 bytes each):
+///   `codepoint: u32`, `u0: f32`, `v0: f32`, `u1: f32`, `v1: f32`,
+///   `bearing_x: f32`, `bearing_y: f32`, `width: f32`, `height: f32`, `advance: f32`.
+///   Metrics (`bearing_x`, `bearing_y`, `width`, `height`, `advance`) are in em-units
+///   (scaled by `font_size` in pixels at draw time).
+pub const SDF_METRICS_MAGIC: u32 = 0x31464453u32
+
+pub const SDF_METRICS_VERSION: u32 = 1u32
+
+pub const SDF_HEADER_STRIDE: u64 = 44
+
+pub const SDF_GLYPH_STRIDE: u64 = 40
+
+pub const BITMAP_ATLAS_WIDTH: u32 = 128u32
+
+pub const BITMAP_ATLAS_HEIGHT: u32 = 64u32
+
+pub const BITMAP_CELL_SIZE: u32 = 8u32
+
+pub const BITMAP_COLS: u32 = 16u32
+
+pub type SdfGlyph: codec {
+    codepoint: u32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    bearing_x: f32,
+    bearing_y: f32,
+    width: f32,
+    height: f32,
+    advance: f32
+}
+
+pub type SdfFontMetrics {
+    texture_id: u32,
+    atlas_width: f32,
+    atlas_height: f32,
+    em_size: f32,
+    line_height: f32,
+    ascent: f32,
+    descent: f32,
+    distance_range: f32,
+    glyphs: List[SdfGlyph]
+}
+
+fn put_f32_le(mut out: Bytes, v: f32) {
+    list.put_word_le(mut out, float.to_bits32(v))
+}
+
+/// Encodes `SdfFontMetrics` into the documented little-endian binary table format.
+pub fn encode_sdf_metrics(mut out: Bytes, m: SdfFontMetrics) {
+    let n: u32 = int.truncate(list.len(m.glyphs))
+    list.put_word_le(mut out, SDF_METRICS_MAGIC)
+    list.put_word_le(mut out, SDF_METRICS_VERSION)
+    list.put_word_le(mut out, n)
+    list.put_word_le(mut out, 0u32)
+    put_f32_le(mut out, m.atlas_width)
+    put_f32_le(mut out, m.atlas_height)
+    put_f32_le(mut out, m.em_size)
+    put_f32_le(mut out, m.line_height)
+    put_f32_le(mut out, m.ascent)
+    put_f32_le(mut out, m.descent)
+    put_f32_le(mut out, m.distance_range)
+    let mut i: u64 = 0
+    while i < list.len(m.glyphs) {
+        let g = m.glyphs[i]
+        list.put_word_le(mut out, g.codepoint)
+        put_f32_le(mut out, g.u0)
+        put_f32_le(mut out, g.v0)
+        put_f32_le(mut out, g.u1)
+        put_f32_le(mut out, g.v1)
+        put_f32_le(mut out, g.bearing_x)
+        put_f32_le(mut out, g.bearing_y)
+        put_f32_le(mut out, g.width)
+        put_f32_le(mut out, g.height)
+        put_f32_le(mut out, g.advance)
+        i = i + 1
+    }
+}
+
+/// Decodes an SDF font metrics binary table supplied by the caller.
+pub fn decode_sdf_metrics(data: Bytes, texture_id: u32) -> Result[SdfFontMetrics, String] {
+    let len = list.len(data)
+    if len < SDF_HEADER_STRIDE {
+        return Error("sdf metrics truncated header")
+    }
+    let magic: u32 = list.word_le(data, 0)
+    if magic != SDF_METRICS_MAGIC {
+        return Error("sdf metrics bad magic")
+    }
+    let version: u32 = list.word_le(data, 4)
+    if version != SDF_METRICS_VERSION {
+        return Error("sdf metrics unsupported version")
+    }
+    let glyph_count: u32 = list.word_le(data, 8)
+    let glyph_n: u64 = int.widen(glyph_count)
+    let expected: u64 = SDF_HEADER_STRIDE + glyph_n * SDF_GLYPH_STRIDE
+    if len < expected {
+        return Error("sdf metrics truncated glyph table")
+    }
+    let atlas_width = draw.read_f32_le(data, 16)
+    let atlas_height = draw.read_f32_le(data, 20)
+    let em_size = draw.read_f32_le(data, 24)
+    let line_height = draw.read_f32_le(data, 28)
+    let ascent = draw.read_f32_le(data, 32)
+    let descent = draw.read_f32_le(data, 36)
+    let distance_range = draw.read_f32_le(data, 40)
+    let mut glyphs: List[SdfGlyph] = list.with_capacity(int.widen(glyph_count))
+    let mut i: u64 = 0
+    let count_u64: u64 = int.widen(glyph_count)
+    while i < count_u64 {
+        let off = SDF_HEADER_STRIDE + i * SDF_GLYPH_STRIDE
+        let g = SdfGlyph(
+            codepoint: list.word_le(data, off),
+            u0: draw.read_f32_le(data, off + 4),
+            v0: draw.read_f32_le(data, off + 8),
+            u1: draw.read_f32_le(data, off + 12),
+            v1: draw.read_f32_le(data, off + 16),
+            bearing_x: draw.read_f32_le(data, off + 20),
+            bearing_y: draw.read_f32_le(data, off + 24),
+            width: draw.read_f32_le(data, off + 28),
+            height: draw.read_f32_le(data, off + 32),
+            advance: draw.read_f32_le(data, off + 36),
+        )
+        list.push(mut glyphs, g)
+        i = i + 1
+    }
+    Ok(SdfFontMetrics(
+        texture_id: texture_id,
+        atlas_width: atlas_width,
+        atlas_height: atlas_height,
+        em_size: em_size,
+        line_height: line_height,
+        ascent: ascent,
+        descent: descent,
+        distance_range: distance_range,
+        glyphs: take glyphs,
+    ))
+}
+
+/// Screen-space pixel distance range for Chris Green (SIGGRAPH 2007) alpha-tested
+/// distance field magnification: `distance_range * (font_size / em_size)`.
+pub fn sdf_screen_px_range(m: SdfFontMetrics, font_size: f32) -> f32 noalloc {
+    let em = if float.gt(m.em_size, 0.0f32) {
+        m.em_size
+    } else {
+        1.0f32
+    }
+    let px = m.distance_range * (font_size / em)
+    if float.lt(px, 1.0f32) {
+        1.0f32
+    } else {
+        px
+    }
+}
+
+/// Anti-aliased smoothstep half-width around the `0.5` SDF iso-contour.
+pub fn sdf_smoothstep_half_width(screen_px_range: f32) -> f32 noalloc {
+    let r = if float.lt(screen_px_range, 1.0f32) {
+        1.0f32
+    } else {
+        screen_px_range
+    }
+    0.5f32 / r
+}
+
+/// Binary searches `m.glyphs` (sorted ascending by `codepoint`) in O(log N), zero-alloc.
+pub fn lookup_sdf_glyph(m: SdfFontMetrics, codepoint: u32) -> Option[SdfGlyph] noalloc {
+    let mut lo: u64 = 0
+    let mut hi: u64 = list.len(m.glyphs)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let g = m.glyphs[mid]
+        if g.codepoint == codepoint {
+            return Some(g)
+        }
+        if g.codepoint < codepoint {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    None
+}
+
+/// Decodes one UTF-8 scalar starting at `at`, returning `(codepoint, next_offset)`.
+pub fn decode_utf8_at(data: Bytes, at: u64) -> (u32, u64) noalloc {
+    let n = list.len(data)
+    if at >= n {
+        return (0u32, n)
+    }
+    let b0: u32 = int.widen(data[at])
+    if b0 < 0x80u32 {
+        return (b0, at + 1)
+    }
+    if (b0 & 0xe0u32) == 0xc0u32 && at + 1 < n {
+        let b1: u32 = int.widen(data[at + 1])
+        let cp = ((b0 & 0x1fu32) << 6) | (b1 & 0x3fu32)
+        return (cp, at + 2)
+    }
+    if (b0 & 0xf0u32) == 0xe0u32 && at + 2 < n {
+        let b1: u32 = int.widen(data[at + 1])
+        let b2: u32 = int.widen(data[at + 2])
+        let cp = ((b0 & 0x0fu32) << 12) | ((b1 & 0x3fu32) << 6) | (b2 & 0x3fu32)
+        return (cp, at + 3)
+    }
+    if (b0 & 0xf8u32) == 0xf0u32 && at + 3 < n {
+        let b1: u32 = int.widen(data[at + 1])
+        let b2: u32 = int.widen(data[at + 2])
+        let b3: u32 = int.widen(data[at + 3])
+        let cp = ((b0 & 0x07u32) << 18) | ((b1 & 0x3fu32) << 12) | ((b2 & 0x3fu32) << 6) | (b3 &
+            0x3fu32)
+        return (cp, at + 4)
+    }
+    (0xfffdu32, at + 1)
+}
+
+/// Measures UTF-8 text in pixels using an SDF font metrics table.
+pub fn measure_sdf_bytes(m: SdfFontMetrics, text: Bytes, font_size: f32) -> math3d.Vec2 noalloc {
+    let mut pen_x: f32 = 0.0f32
+    let mut max_w: f32 = 0.0f32
+    let mut lines: f32 = 1.0f32
+    let n = list.len(text)
+    let mut at: u64 = 0
+    while at < n {
+        let (cp, next_at) = decode_utf8_at(text, at)
+        at = next_at
+        if cp == 10u32 {
+            if float.gt(pen_x, max_w) {
+                max_w = pen_x
+            }
+            pen_x = 0.0f32
+            lines = lines + 1.0f32
+        } else {
+            match lookup_sdf_glyph(m, cp) {
+                Some(g) => {
+                    pen_x = pen_x + g.advance * font_size
+                },
+                None => {
+                    pen_x = pen_x + 0.5f32 * font_size
+                },
+            }
+        }
+    }
+    if float.gt(pen_x, max_w) {
+        max_w = pen_x
+    }
+    math3d.Vec2(x: max_w, y: lines * m.line_height * font_size)
+}
+
+/// Emits SDF glyph quads for UTF-8 `text` starting at `(x, y)` (top-left of line).
+pub fn draw_sdf_bytes(
+    mut ctx: ui_im.UiContext,
+    m: SdfFontMetrics,
+    text: Bytes,
+    x: f32,
+    y: f32,
+    font_size: f32,
+    color: ui_im.Color,
+) {
+    let px_range = sdf_screen_px_range(m, font_size)
+    let flags = draw.make_vertex_flags(ui_im.PIPELINE_SDF_TEXT, px_range)
+    let mut pen_x = x
+    let mut baseline_y = y + m.ascent * font_size
+    let line_step = m.line_height * font_size
+    let n = list.len(text)
+    let mut at: u64 = 0
+    while at < n {
+        let (cp, next_at) = decode_utf8_at(text, at)
+        at = next_at
+        if cp == 10u32 {
+            pen_x = x
+            baseline_y = baseline_y + line_step
+        } else {
+            match lookup_sdf_glyph(m, cp) {
+                Some(g) => {
+                    let gw = g.width * font_size
+                    let gh = g.height * font_size
+                    if float.gt(gw, 0.0f32) && float.gt(gh, 0.0f32) {
+                        let gx = pen_x + g.bearing_x * font_size
+                        let gy = baseline_y - g.bearing_y * font_size
+                        draw.push_quad(
+                            mut ctx,
+                            ui_im.rect(gx, gy, gw, gh),
+                            g.u0,
+                            g.v0,
+                            g.u1,
+                            g.v1,
+                            color,
+                            m.texture_id,
+                            ui_im.PIPELINE_SDF_TEXT,
+                            flags,
+                        )
+                    }
+                    pen_x = pen_x + g.advance * font_size
+                },
+                None => {
+                    pen_x = pen_x + 0.5f32 * font_size
+                },
+            }
+        }
+    }
+}
+
+/// Public-domain 8x8 monochrome bitmap font for printable ASCII 0x20..=0x7E (95 glyphs).
+/// Each `u64` packs 8 rows (row 0 in bits 0..7, row 7 in bits 56..63); within each row
+/// bit 0 is the leftmost pixel and bit 7 is the rightmost pixel.
+/// Derived from public-domain 8x8 font8x8_basic (Daniel Hepper, Public Domain).
+const FONT8X8_ASCII: Inline[u64, 95] =[
+    0x0000000000000000u64, // 0x20 ' '
+    0x00180018183c3c18u64, // 0x21 '!'
+    0x0000000000246666u64, // 0x22 '"'
+    0x0036367f367f3636u64, // 0x23 '#'
+    0x000c1f301e033e0cu64, // 0x24 '$'
+    0x00006333180c6663u64, // 0x25 '%'
+    0x006e333b6e1c361cu64, // 0x26 '&'
+    0x0000000000060c0cu64, // 0x27 '\''
+    0x00180c0606060c18u64, // 0x28 '('
+    0x00060c1818180c06u64, // 0x29 ')'
+    0x0000663cff3c6600u64, // 0x2A '*'
+    0x00000c0c3f0c0c00u64, // 0x2B '+'
+    0x00060c0c00000000u64, // 0x2C ','
+    0x000000003f000000u64, // 0x2D '-'
+    0x000c0c0000000000u64, // 0x2E '.'
+    0x0003060c18306040u64, // 0x2F '/'
+    0x003e63737b6f673eu64, // 0x30 '0'
+    0x003f0c0c0c0c0e0cu64, // 0x31 '1'
+    0x003f060c1830331eu64, // 0x32 '2'
+    0x001e33301c30331eu64, // 0x33 '3'
+    0x0078307f33363c38u64, // 0x34 '4'
+    0x001e3330301f033fu64, // 0x35 '5'
+    0x001e33331f03061cu64, // 0x36 '6'
+    0x000c0c0c1830333fu64, // 0x37 '7'
+    0x001e33331e33331eu64, // 0x38 '8'
+    0x000e18303e33331eu64, // 0x39 '9'
+    0x000c0c00000c0c00u64, // 0x3A ':'
+    0x00060c0c000c0c00u64, // 0x3B ';'
+    0x00180c0603060c18u64, // 0x3C '<'
+    0x0000003f003f0000u64, // 0x3D '='
+    0x00060c1830180c06u64, // 0x3E '>'
+    0x000c000c1830331eu64, // 0x3F '?'
+    0x003e037b7b7b633eu64, // 0x40 '@'
+    0x0033333f33331e0cu64, // 0x41 'A'
+    0x003f66663e66663fu64, // 0x42 'B'
+    0x003c66030303663cu64, // 0x43 'C'
+    0x001f36666666361fu64, // 0x44 'D'
+    0x007f46161e16467fu64, // 0x45 'E'
+    0x000f06161e16467fu64, // 0x46 'F'
+    0x007c66730303663cu64, // 0x47 'G'
+    0x003333333f333333u64, // 0x48 'H'
+    0x001e0c0c0c0c0c1eu64, // 0x49 'I'
+    0x001e333330303078u64, // 0x4A 'J'
+    0x006766361e366667u64, // 0x4B 'K'
+    0x007f46060606060fu64, // 0x4C 'L'
+    0x0063636b7f776363u64, // 0x4D 'M'
+    0x0063737b6f676363u64, // 0x4E 'N'
+    0x001c36636363361cu64, // 0x4F 'O'
+    0x000f06063e66663fu64, // 0x50 'P'
+    0x00701c366b63631eu64, // 0x51 'Q'
+    0x006766363e66663fu64, // 0x52 'R'
+    0x001e33301e03331eu64, // 0x53 'S'
+    0x001e0c0c0c0c2d3fu64, // 0x54 'T'
+    0x003e333333333333u64, // 0x55 'U'
+    0x000c1e3333333333u64, // 0x56 'V'
+    0x00367f6b6b636363u64, // 0x57 'W'
+    0x006363361c366363u64, // 0x58 'X'
+    0x001e0c0c1e333333u64, // 0x59 'Y'
+    0x007f43060c18317fu64, // 0x5A 'Z'
+    0x001e06060606061eu64, // 0x5B '['
+    0x00406030180c0603u64, // 0x5C '\\'
+    0x001e18181818181eu64, // 0x5D ']'
+    0x000000000063361cu64, // 0x5E '^'
+    0x00ff000000000000u64, // 0x5F '_'
+    0x0000000000180c06u64, // 0x60 '`'
+    0x006e333e301e0000u64, // 0x61 'a'
+    0x003b6666663e0607u64, // 0x62 'b'
+    0x001e3303331e0000u64, // 0x63 'c'
+    0x006e3333333e3038u64, // 0x64 'd'
+    0x001e033f331e0000u64, // 0x65 'e'
+    0x001e0c0c3f0c361cu64, // 0x66 'f'
+    0x001e303e33336e00u64, // 0x67 'g'
+    0x00676666663e0607u64, // 0x68 'h'
+    0x001e0c0c0c0e000cu64, // 0x69 'i'
+    0x001e333030303800u64, // 0x6A 'j'
+    0x0067361e36660607u64, // 0x6B 'k'
+    0x001e0c0c0c0c0c0eu64, // 0x6C 'l'
+    0x006b6b7f7f360000u64, // 0x6D 'm'
+    0x00333333331f0000u64, // 0x6E 'n'
+    0x001e3333331e0000u64, // 0x6F 'o'
+    0x000f063e66663b00u64, // 0x70 'p'
+    0x0078303e33336e00u64, // 0x71 'q'
+    0x000f06666e3b0000u64, // 0x72 'r'
+    0x001f301e033e0000u64, // 0x73 's'
+    0x001c3606061f0604u64, // 0x74 't'
+    0x006e333333330000u64, // 0x75 'u'
+    0x000c1e3333330000u64, // 0x76 'v'
+    0x00367f6b63630000u64, // 0x77 'w'
+    0x0063361c36630000u64, // 0x78 'x'
+    0x001e303e33333300u64, // 0x79 'y'
+    0x003f060c183f0000u64, // 0x7A 'z'
+    0x00380c0c060c0c38u64, // 0x7B '{'
+    0x0018181800181818u64, // 0x7C '|'
+    0x000e18183018180eu64, // 0x7D '}'
+    0x00000000003b6e00u64, // 0x7E '~'
+]
+
+/// Returns the 8x8 bitmask `u64` for an ASCII byte (non-printable bytes map to space).
+pub fn bitmap_glyph_bits(b: u8) -> u64 noalloc {
+    if b < 0x20u8 || b > 0x7eu8 {
+        return 0u64
+    }
+    let idx: u64 = int.widen(b - 0x20u8)
+    FONT8X8_ASCII[idx]
+}
+
+/// Generates the 128x64 RGBA8 texture atlas (32,768 bytes) for the built-in 8x8
+/// bitmap font so the renderer can upload it once as `TEXTURE_BITMAP_FONT` (id 1).
+pub fn bitmap_atlas_rgba8(mut out: Bytes) {
+    let atlas_w: u64 = int.widen(BITMAP_ATLAS_WIDTH)
+    let atlas_h: u64 = int.widen(BITMAP_ATLAS_HEIGHT)
+    let total_bytes: u64 = atlas_w * atlas_h * 4
+    list.clear(mut out)
+    list.reserve(mut out, total_bytes)
+    list.fill(mut out, total_bytes, 0u8)
+    let mut g: u32 = 0u32
+    while g < 95u32 {
+        let bits = FONT8X8_ASCII[int.widen(g)]
+        let cell_x = (g % BITMAP_COLS) * BITMAP_CELL_SIZE
+        let cell_y = (g / BITMAP_COLS) * BITMAP_CELL_SIZE
+        let mut row: u32 = 0u32
+        while row < 8u32 {
+            let row_shift: u64 = int.widen(row * 8u32)
+            let row_bits: u64 = (bits >> row_shift) & 0xffu64
+            let mut col: u32 = 0u32
+            while col < 8u32 {
+                let col_shift: u64 = int.widen(col)
+                if ((row_bits >> col_shift) & 1u64) != 0u64 {
+                    let px: u64 = int.widen(cell_x + col)
+                    let py: u64 = int.widen(cell_y + row)
+                    let off = (py * int.widen(BITMAP_ATLAS_WIDTH) + px) * 4
+                    let _ = list.set(mut out, off, 255u8)
+                    let _ = list.set(mut out, off + 1, 255u8)
+                    let _ = list.set(mut out, off + 2, 255u8)
+                    let _ = list.set(mut out, off + 3, 255u8)
+                }
+                col = col + 1u32
+            }
+            row = row + 1u32
+        }
+        g = g + 1u32
+    }
+}
+
+/// Measures ASCII text in pixels when rendered with the built-in 8x8 bitmap font.
+pub fn measure_bitmap_bytes(text: Bytes, scale: f32) -> math3d.Vec2 noalloc {
+    let cell = 8.0f32 * scale
+    let mut col: f32 = 0.0f32
+    let mut max_w: f32 = 0.0f32
+    let mut lines: f32 = 1.0f32
+    let n = list.len(text)
+    let mut i: u64 = 0
+    while i < n {
+        let b = text[i]
+        if b == 10u8 {
+            if float.gt(col, max_w) {
+                max_w = col
+            }
+            col = 0.0f32
+            lines = lines + 1.0f32
+        } else {
+            col = col + cell
+        }
+        i = i + 1
+    }
+    if float.gt(col, max_w) {
+        max_w = col
+    }
+    math3d.Vec2(x: max_w, y: lines * cell)
+}
+
+/// Emits textured quads into `TEXTURE_BITMAP_FONT` (id 1) using `PIPELINE_BITMAP_TEXT`.
+pub fn draw_bitmap_bytes(
+    mut ctx: ui_im.UiContext,
+    text: Bytes,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: ui_im.Color,
+) {
+    let cell = 8.0f32 * scale
+    let inv_w = 1.0f32 / 128.0f32
+    let inv_h = 1.0f32 / 64.0f32
+    let flags = draw.make_vertex_flags(ui_im.PIPELINE_BITMAP_TEXT, 0.0f32)
+    let mut pen_x = x
+    let mut pen_y = y
+    let n = list.len(text)
+    let mut i: u64 = 0
+    while i < n {
+        let b = text[i]
+        if b == 10u8 {
+            pen_x = x
+            pen_y = pen_y + cell
+        } else {
+            if b > 0x20u8 && b <= 0x7eu8 {
+                let g: u32 = int.widen(b - 0x20u8)
+                let cx: f32 = float.from_int((g % BITMAP_COLS) * BITMAP_CELL_SIZE)
+                let cy: f32 = float.from_int((g / BITMAP_COLS) * BITMAP_CELL_SIZE)
+                let u0 = cx * inv_w
+                let v0 = cy * inv_h
+                let u1 = (cx + 8.0f32) * inv_w
+                let v1 = (cy + 8.0f32) * inv_h
+                draw.push_quad(
+                    mut ctx,
+                    ui_im.rect(pen_x, pen_y, cell, cell),
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    color,
+                    ui_im.TEXTURE_BITMAP_FONT,
+                    ui_im.PIPELINE_BITMAP_TEXT,
+                    flags,
+                )
+            }
+            pen_x = pen_x + cell
+        }
+        i = i + 1
+    }
+}

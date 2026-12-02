@@ -1,0 +1,786 @@
+/// Generic HUD and menu builders: killfeed, squad list, virtualized sortable
+/// scoreboard, crosshair, compass, minimap frame, settings menu, and debug overlay.
+///
+/// No game-specific constants (player counts, tick rates, map dimensions, or
+/// weapon values) are hardcoded; every limit and parameter is passed by the caller.
+pub type KillfeedEntry {
+    actor: Bytes,
+    action: Bytes,
+    target: Bytes,
+    age_sec: f32,
+    max_age_sec: f32,
+    actor_color: ui_im.Color,
+    target_color: ui_im.Color
+}
+
+pub type SquadMember {
+    name: Bytes,
+    role_tag: Bytes,
+    health_frac: f32,
+    alive: bool,
+    accent: ui_im.Color
+}
+
+pub type ScoreSortKey = ByScore | ByEliminations | ByDeaths | ByPing | ById
+
+pub type ScoreboardRow {
+    id: u64,
+    name: Bytes,
+    team: u32,
+    score: i64,
+    eliminations: u32,
+    deaths: u32,
+    ping_ms: u32
+}
+
+pub type ScoreboardOutput: codec {
+    visible_start: u64,
+    visible_end: u64,
+    total_rows: u64,
+    scroll_y: f32
+}
+
+pub type CrosshairConfig: codec {
+    gap: f32,
+    length: f32,
+    thickness: f32,
+    spread_px: f32,
+    dot_size: f32,
+    outline_px: f32,
+    color: ui_im.Color,
+    outline_color: ui_im.Color
+}
+
+pub type CompassMarker: codec {
+    angle_rad: f32,
+    color: ui_im.Color,
+    size: f32
+}
+
+pub type MinimapMarker: codec {
+    pos: math3d.Vec2,
+    color: ui_im.Color,
+    size: f32
+}
+
+pub type SettingKind = ToggleSetting | SliderSetting(min_val: f32, max_val: f32) | ActionSetting
+
+pub type SettingItem {
+    id: ui_im.WidgetId,
+    label: Bytes,
+    kind: SettingKind,
+    bool_val: bool,
+    f32_val: f32,
+    triggered: bool
+}
+
+/// Renders up to `max_visible` active killfeed entries top-to-bottom inside `bounds`,
+/// fading alpha smoothly over the final 25% of each entry's `max_age_sec`.
+pub fn killfeed(
+    mut ctx: ui_im.UiContext,
+    bounds: ui_im.Rect,
+    entries: List[KillfeedEntry],
+    max_visible: u64,
+    row_height: f32,
+    text_scale: f32,
+) {
+    let theme = ctx.theme
+    let _ = layout.push_clip(mut ctx, bounds)
+    let n = list.len(entries)
+    let mut drawn: u64 = 0
+    let mut i: u64 = 0
+    let mut y = bounds.y
+    while i < n && drawn < max_visible {
+        let max_age = entries[i].max_age_sec
+        let age = entries[i].age_sec
+        if float.gt(max_age, 0.0f32) && float.lt(age, max_age) {
+            let rem = (max_age - age) / max_age
+            let alpha = if float.lt(rem, 0.25f32) {
+                rem / 0.25f32
+            } else {
+                1.0f32
+            }
+            let row_r = ui_im.rect(bounds.x, y, bounds.w, row_height)
+            draw.rect_filled(mut ctx, row_r, ui_im.color_scale_alpha(theme.bg, alpha))
+            let cell = 8.0f32 * text_scale
+            let ty = y + (row_height - cell) * 0.5f32
+            let mut x = bounds.x + 6.0f32
+            font.draw_bitmap_bytes(
+                mut ctx,
+                entries[i].actor,
+                x,
+                ty,
+                text_scale,
+                ui_im.color_scale_alpha(entries[i].actor_color, alpha),
+            )
+            x = x + font.measure_bitmap_bytes(entries[i].actor, text_scale).x + cell
+            font.draw_bitmap_bytes(
+                mut ctx,
+                entries[i].action,
+                x,
+                ty,
+                text_scale,
+                ui_im.color_scale_alpha(theme.text_muted, alpha),
+            )
+            x = x + font.measure_bitmap_bytes(entries[i].action, text_scale).x + cell
+            font.draw_bitmap_bytes(
+                mut ctx,
+                entries[i].target,
+                x,
+                ty,
+                text_scale,
+                ui_im.color_scale_alpha(entries[i].target_color, alpha),
+            )
+            y = y + row_height + 2.0f32
+            drawn = drawn + 1
+        }
+        i = i + 1
+    }
+    layout.pop_clip(mut ctx)
+}
+
+/// Renders a squad/group member list with role tag and health/resource bar.
+pub fn squad_list(
+    mut ctx: ui_im.UiContext,
+    bounds: ui_im.Rect,
+    members: List[SquadMember],
+    row_height: f32,
+    text_scale: f32,
+) {
+    let theme = ctx.theme
+    let _ = layout.push_clip(mut ctx, bounds)
+    let n = list.len(members)
+    let mut y = bounds.y
+    let mut i: u64 = 0
+    while i < n {
+        let row_r = ui_im.rect(bounds.x, y, bounds.w, row_height)
+        draw.rect_filled(mut ctx, row_r, theme.panel_bg)
+        let accent = if members[i].alive {
+            members[i].accent
+        } else {
+            theme.text_muted
+        }
+        draw.rect_filled(mut ctx, ui_im.rect(row_r.x, row_r.y, 3.0f32, row_r.h), accent)
+        let text_col = if members[i].alive {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        }
+        let cell = 8.0f32 * text_scale
+        let ty = row_r.y + 3.0f32
+        font.draw_bitmap_bytes(mut ctx, members[i].role_tag, row_r.x + 8.0f32, ty, text_scale,
+            accent)
+        let tag_w = font.measure_bitmap_bytes(members[i].role_tag, text_scale).x
+        font.draw_bitmap_bytes(
+            mut ctx,
+            members[i].name,
+            row_r.x + 12.0f32 + tag_w,
+            ty,
+            text_scale,
+            text_col,
+        )
+        let bar_r = ui_im.rect(row_r.x + 8.0f32, row_r.y + cell + 6.0f32, row_r.w - 16.0f32, 4.0f32)
+        let fill_col = if members[i].alive {
+            theme.success
+        } else {
+            theme.danger
+        }
+        draw.progress_bar(mut ctx, bar_r, members[i].health_frac, theme.widget_bg, fill_col)
+        y = y + row_height + 3.0f32
+        i = i + 1
+    }
+    layout.pop_clip(mut ctx)
+}
+
+/// Comparison predicate returning `true` when `entries[a]` should come strictly
+/// before `entries[b]` under `(sort_key, ascending)` with canonical `id` tie-break.
+pub fn scoreboard_before(
+    entries: List[ScoreboardRow],
+    a: u32,
+    b: u32,
+    sort_key: ScoreSortKey,
+    ascending: bool,
+) -> bool noalloc {
+    let ai: u64 = int.widen(a)
+    let bi: u64 = int.widen(b)
+    let cmp: i32 = match sort_key {
+        ByScore => {
+            if entries[ai].score < entries[bi].score {
+                -1i32
+            } else if entries[ai].score > entries[bi].score {
+                1i32
+            } else {
+                0i32
+            }
+        },
+        ByEliminations => {
+            if entries[ai].eliminations < entries[bi].eliminations {
+                -1i32
+            } else if entries[ai].eliminations > entries[bi].eliminations {
+                1i32
+            } else {
+                0i32
+            }
+        },
+        ByDeaths => {
+            if entries[ai].deaths < entries[bi].deaths {
+                -1i32
+            } else if entries[ai].deaths > entries[bi].deaths {
+                1i32
+            } else {
+                0i32
+            }
+        },
+        ByPing => {
+            if entries[ai].ping_ms < entries[bi].ping_ms {
+                -1i32
+            } else if entries[ai].ping_ms > entries[bi].ping_ms {
+                1i32
+            } else {
+                0i32
+            }
+        },
+        ById => {
+            if entries[ai].id < entries[bi].id {
+                -1i32
+            } else if entries[ai].id > entries[bi].id {
+                1i32
+            } else {
+                0i32
+            }
+        },
+    }
+    if cmp != 0i32 {
+        if ascending {
+            cmp < 0i32
+        } else {
+            cmp > 0i32
+        }
+    } else {
+        entries[ai].id < entries[bi].id
+    }
+}
+
+fn sift_down(
+    entries: List[ScoreboardRow],
+    mut order: List[u32],
+    start: u64,
+    end: u64,
+    sort_key: ScoreSortKey,
+    ascending: bool,
+) noalloc {
+    let mut root = start
+    while root * 2 + 1 < end {
+        let left = root * 2 + 1
+        let right = left + 1
+        let mut largest = root
+        // Max-heap: parent should be >= children in sort order (i.e. child comes before parent is false).
+        if scoreboard_before(entries, order[largest], order[left], sort_key, ascending) {
+            largest = left
+        }
+        if right < end && scoreboard_before(entries, order[largest], order[right], sort_key,
+            ascending) {
+            largest = right
+        }
+        if largest == root {
+            return
+        }
+        list.swap(mut order, root, largest)
+        root = largest
+    }
+}
+
+/// Zero-allocation in-place heapsort of row indices into preallocated `scratch_order`.
+pub fn sort_scoreboard_indices(
+    entries: List[ScoreboardRow],
+    mut scratch_order: List[u32],
+    sort_key: ScoreSortKey,
+    ascending: bool,
+) {
+    let n = list.len(entries)
+    list.clear(mut scratch_order)
+    let mut i: u64 = 0
+    while i < n {
+        let idx: u32 = int.truncate(i)
+        list.push(mut scratch_order, idx)
+        i = i + 1
+    }
+    if n < 2 {
+        return
+    }
+    let mut start = n / 2
+    while start > 0 {
+        start = start - 1
+        sift_down(entries, mut scratch_order, start, n, sort_key, ascending)
+    }
+    let mut end = n
+    while end > 1 {
+        end = end - 1
+        list.swap(mut scratch_order, 0, end)
+        sift_down(entries, mut scratch_order, 0, end, sort_key, ascending)
+    }
+}
+
+/// Renders a sortable, virtualized scoreboard for any caller-supplied number of rows.
+/// Sorts into `scratch_order` with zero heap allocation (when preallocated to `len(entries)`)
+/// and emits draw commands ONLY for rows intersecting the scroll viewport.
+pub fn scoreboard(
+    mut ctx: ui_im.UiContext,
+    view_rect: ui_im.Rect,
+    entries: List[ScoreboardRow],
+    mut scratch_order: List[u32],
+    sort_key: ScoreSortKey,
+    ascending: bool,
+    row_height: f32,
+    header_height: f32,
+    text_scale: f32,
+    scroll_id: ui_im.WidgetId,
+) -> ScoreboardOutput {
+    let theme = ctx.theme
+    let n = list.len(entries)
+    sort_scoreboard_indices(entries, mut scratch_order, sort_key, ascending)
+    draw.rect_filled(mut ctx, view_rect, theme.panel_bg)
+    draw.rect_stroke(mut ctx, view_rect, theme.border_width, theme.panel_border)
+    let header_r = ui_im.rect(view_rect.x, view_rect.y, view_rect.w, header_height)
+    draw.rect_filled(mut ctx, header_r, theme.widget_bg)
+    let body_r = ui_im.rect(
+        view_rect.x,
+        view_rect.y + header_height,
+        view_rect.w,
+        if float.gt(view_rect.h, header_height) {
+            view_rect.h - header_height
+        } else {
+            0.0f32
+        },
+    )
+    let total_h = ui_im.f32_of(n) * row_height
+    let scroll_y = layout.begin_scroll(mut ctx, scroll_id, body_r, total_h, row_height * 3.0f32)
+    let vis = widgets.visible_row_range(n, row_height, scroll_y, body_r.h)
+    let col_score_x = body_r.x + body_r.w * 0.55f32
+    let col_elim_x = body_r.x + body_r.w * 0.70f32
+    let col_death_x = body_r.x + body_r.w * 0.80f32
+    let col_ping_x = body_r.x + body_r.w * 0.90f32
+    let cell = 8.0f32 * text_scale
+    let mut vi = vis.start
+    while vi < vis.end {
+        let row_idx: u64 = int.widen(scratch_order[vi])
+        let y = body_r.y + ui_im.f32_of(vi) * row_height - scroll_y
+        let row_r = ui_im.rect(body_r.x, y, body_r.w - 8.0f32, row_height)
+        if (vi & 1u64) == 1u64 {
+            draw.rect_filled(mut ctx, row_r, ui_im.color_with_alpha(theme.widget_bg, 90u8))
+        }
+        let ty = y + (row_height - cell) * 0.5f32
+        font.draw_bitmap_bytes(
+            mut ctx,
+            entries[row_idx].name,
+            row_r.x + 8.0f32,
+            ty,
+            text_scale,
+            theme.text_primary,
+        )
+        list.clear(mut ctx.scratch_text)
+        draw.fmt_i64_into(mut ctx.scratch_text, entries[row_idx].score)
+        let score_len = list.len(ctx.scratch_text)
+        let _ = score_len
+        draw_scratch_text(mut ctx, col_score_x, ty, text_scale, theme.text_primary)
+        list.clear(mut ctx.scratch_text)
+        draw.fmt_u64_into(mut ctx.scratch_text, int.widen(entries[row_idx].eliminations))
+        draw_scratch_text(mut ctx, col_elim_x, ty, text_scale, theme.text_primary)
+        list.clear(mut ctx.scratch_text)
+        draw.fmt_u64_into(mut ctx.scratch_text, int.widen(entries[row_idx].deaths))
+        draw_scratch_text(mut ctx, col_death_x, ty, text_scale, theme.text_muted)
+        list.clear(mut ctx.scratch_text)
+        draw.fmt_u64_into(mut ctx.scratch_text, int.widen(entries[row_idx].ping_ms))
+        draw_scratch_text(mut ctx, col_ping_x, ty, text_scale, theme.text_muted)
+        vi = vi + 1
+    }
+    layout.end_scroll(mut ctx, body_r, total_h, scroll_y)
+    ScoreboardOutput(
+        visible_start: vis.start,
+        visible_end: vis.end,
+        total_rows: n,
+        scroll_y: scroll_y,
+    )
+}
+
+// Draws `ctx.scratch_text` without borrowing `ctx` twice.
+fn draw_scratch_text(
+    mut ctx: ui_im.UiContext,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: ui_im.Color,
+) {
+    let cell = 8.0f32 * scale
+    let inv_w = 1.0f32 / 128.0f32
+    let inv_h = 1.0f32 / 64.0f32
+    let flags = draw.make_vertex_flags(ui_im.PIPELINE_BITMAP_TEXT, 0.0f32)
+    let mut pen_x = x
+    let n = list.len(ctx.scratch_text)
+    let mut i: u64 = 0
+    while i < n {
+        let b = ctx.scratch_text[i]
+        if b > 0x20u8 && b <= 0x7eu8 {
+            let g: u32 = int.widen(b - 0x20u8)
+            let cx: f32 = float.from_int((g % font.BITMAP_COLS) * font.BITMAP_CELL_SIZE)
+            let cy: f32 = float.from_int((g / font.BITMAP_COLS) * font.BITMAP_CELL_SIZE)
+            draw.push_quad(
+                mut ctx,
+                ui_im.rect(pen_x, y, cell, cell),
+                cx * inv_w,
+                cy * inv_h,
+                (cx + 8.0f32) * inv_w,
+                (cy + 8.0f32) * inv_h,
+                color,
+                ui_im.TEXTURE_BITMAP_FONT,
+                ui_im.PIPELINE_BITMAP_TEXT,
+                flags,
+            )
+        }
+        pen_x = pen_x + cell
+        i = i + 1
+    }
+}
+
+/// Renders a configurable 4-arm crosshair with optional center dot and outline.
+pub fn crosshair(mut ctx: ui_im.UiContext, center: math3d.Vec2, cfg: CrosshairConfig) {
+    let gap = cfg.gap + cfg.spread_px
+    let half_t = cfg.thickness * 0.5f32
+    let out = cfg.outline_px
+    let left_r = ui_im.rect(center.x - gap - cfg.length, center.y - half_t, cfg.length,
+        cfg.thickness)
+    let right_r = ui_im.rect(center.x + gap, center.y - half_t, cfg.length, cfg.thickness)
+    let top_r = ui_im.rect(center.x - half_t, center.y - gap - cfg.length, cfg.thickness,
+        cfg.length)
+    let bot_r = ui_im.rect(center.x - half_t, center.y + gap, cfg.thickness, cfg.length)
+    if float.gt(out, 0.0f32) {
+        draw.rect_filled(mut ctx, layout.inset_rect(left_r, -out), cfg.outline_color)
+        draw.rect_filled(mut ctx, layout.inset_rect(right_r, -out), cfg.outline_color)
+        draw.rect_filled(mut ctx, layout.inset_rect(top_r, -out), cfg.outline_color)
+        draw.rect_filled(mut ctx, layout.inset_rect(bot_r, -out), cfg.outline_color)
+    }
+    draw.rect_filled(mut ctx, left_r, cfg.color)
+    draw.rect_filled(mut ctx, right_r, cfg.color)
+    draw.rect_filled(mut ctx, top_r, cfg.color)
+    draw.rect_filled(mut ctx, bot_r, cfg.color)
+    if float.gt(cfg.dot_size, 0.0f32) {
+        let half_d = cfg.dot_size * 0.5f32
+        let dot_r = ui_im.rect(center.x - half_d, center.y - half_d, cfg.dot_size, cfg.dot_size)
+        if float.gt(out, 0.0f32) {
+            draw.rect_filled(mut ctx, layout.inset_rect(dot_r, -out), cfg.outline_color)
+        }
+        draw.rect_filled(mut ctx, dot_r, cfg.color)
+    }
+}
+
+fn wrap_angle_pi(a: f32) -> f32 noalloc {
+    let mut x = a
+    while float.gt(x, math3d.PI) {
+        x = x - math3d.TAU
+    }
+    while float.lt(x, -math3d.PI) {
+        x = x + math3d.TAU
+    }
+    x
+}
+
+const CARDINAL_CHAR0: Inline[u8, 8] =[b'N', b'N', b'E', b'S', b'S', b'S', b'W', b'N']
+
+const CARDINAL_CHAR1: Inline[u8, 8] =[0u8, b'E', 0u8, b'E', 0u8, b'W', 0u8, b'W']
+
+/// Renders a clipped horizontal compass bar centered on `heading_rad` (0 = North,
+/// increasing clockwise) spanning `fov_rad` across `bar_rect.w`, plus caller markers.
+pub fn compass(
+    mut ctx: ui_im.UiContext,
+    bar_rect: ui_im.Rect,
+    heading_rad: f32,
+    fov_rad: f32,
+    markers: List[CompassMarker],
+    text_scale: f32,
+) {
+    let theme = ctx.theme
+    let _ = layout.push_clip(mut ctx, bar_rect)
+    draw.rect_filled(mut ctx, bar_rect, theme.bg)
+    draw.rect_stroke(mut ctx, bar_rect, theme.border_width, theme.panel_border)
+    let effective_fov = if float.gt(fov_rad, 0.01f32) {
+        fov_rad
+    } else {
+        math3d.FRAC_PI_2
+    }
+    let center_x = bar_rect.x + bar_rect.w * 0.5f32
+    let px_per_rad = bar_rect.w / effective_fov
+    let cell = 8.0f32 * text_scale
+    // 8 cardinal / intercardinal ticks every 45 degrees (PI/4).
+    let mut k: u64 = 0
+    while k < 8 {
+        let tick_angle = ui_im.f32_of(k) * math3d.FRAC_PI_4
+        let delta = wrap_angle_pi(tick_angle - heading_rad)
+        let tx = center_x + delta * px_per_rad
+        if float.ge(tx, bar_rect.x - 16.0f32) && float.le(tx, bar_rect.x + bar_rect.w + 16.0f32) {
+            draw.rect_filled(mut ctx, ui_im.rect(tx - 0.5f32, bar_rect.y, 1.0f32, 5.0f32),
+                theme.text_muted)
+            list.clear(mut ctx.scratch_text)
+            list.push(mut ctx.scratch_text, CARDINAL_CHAR0[k])
+            let c1 = CARDINAL_CHAR1[k]
+            if c1 != 0u8 {
+                list.push(mut ctx.scratch_text, c1)
+            }
+            let label_w = ui_im.f32_of(list.len(ctx.scratch_text)) * cell
+            draw_scratch_text(
+                mut ctx,
+                tx - label_w * 0.5f32,
+                bar_rect.y + 7.0f32,
+                text_scale,
+                theme.text_primary,
+            )
+        }
+        k = k + 1
+    }
+    // Center heading indicator caret.
+    draw.rect_filled(
+        mut ctx,
+        ui_im.rect(center_x - 1.0f32, bar_rect.y + bar_rect.h - 5.0f32, 2.0f32, 5.0f32),
+        theme.accent,
+    )
+    // Caller-supplied directional markers.
+    let mn = list.len(markers)
+    let mut mi: u64 = 0
+    while mi < mn {
+        let m = markers[mi]
+        let delta = wrap_angle_pi(m.angle_rad - heading_rad)
+        let mx = center_x + delta * px_per_rad
+        let half = m.size * 0.5f32
+        draw.rect_filled(
+            mut ctx,
+            ui_im.rect(mx - half, bar_rect.y + bar_rect.h - m.size - 2.0f32, m.size, m.size),
+            m.color,
+        )
+        mi = mi + 1
+    }
+    layout.pop_clip(mut ctx)
+}
+
+/// Renders a clipped minimap frame with map texture, player position + facing tick,
+/// and caller-supplied world-space markers mapped from `[world_min, world_max]`.
+pub fn minimap_frame(
+    mut ctx: ui_im.UiContext,
+    frame_rect: ui_im.Rect,
+    map_texture_id: u32,
+    player_pos: math3d.Vec2,
+    player_heading_rad: f32,
+    world_min: math3d.Vec2,
+    world_max: math3d.Vec2,
+    markers: List[MinimapMarker],
+) {
+    let theme = ctx.theme
+    draw.rect_filled(mut ctx, frame_rect, theme.panel_bg)
+    let inner = layout.inset_rect(frame_rect, 2.0f32)
+    let _ = layout.push_clip(mut ctx, inner)
+    draw.rect_textured(
+        mut ctx,
+        inner,
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        1.0f32,
+        ui_im.color_rgba(255, 255, 255, 255),
+        map_texture_id,
+    )
+    let span_x = world_max.x - world_min.x
+    let span_y = world_max.y - world_min.y
+    let inv_x = if float.gt(float.abs(span_x), 0.0001f32) {
+        1.0f32 / span_x
+    } else {
+        0.0f32
+    }
+    let inv_y = if float.gt(float.abs(span_y), 0.0001f32) {
+        1.0f32 / span_y
+    } else {
+        0.0f32
+    }
+    let mn = list.len(markers)
+    let mut i: u64 = 0
+    while i < mn {
+        let m = markers[i]
+        let nx = (m.pos.x - world_min.x) * inv_x
+        let ny = (m.pos.y - world_min.y) * inv_y
+        let px = inner.x + nx * inner.w
+        let py = inner.y + ny * inner.h
+        let half = m.size * 0.5f32
+        draw.rect_filled(mut ctx, ui_im.rect(px - half, py - half, m.size, m.size), m.color)
+        i = i + 1
+    }
+    // Player marker and heading vector.
+    let pnx = (player_pos.x - world_min.x) * inv_x
+    let pny = (player_pos.y - world_min.y) * inv_y
+    let ppx = inner.x + pnx * inner.w
+    let ppy = inner.y + pny * inner.h
+    draw.rect_filled(mut ctx, ui_im.rect(ppx - 3.0f32, ppy - 3.0f32, 6.0f32, 6.0f32), theme.accent)
+    let dir_x = std.float.sin_f32(player_heading_rad)
+    let dir_y = -std.float.cos_f32(player_heading_rad)
+    draw.line_segment(
+        mut ctx,
+        math3d.Vec2(x: ppx, y: ppy),
+        math3d.Vec2(x: ppx + dir_x * 10.0f32, y: ppy + dir_y * 10.0f32),
+        2.0f32,
+        theme.text_primary,
+    )
+    layout.pop_clip(mut ctx)
+    draw.rect_stroke(mut ctx, frame_rect, theme.border_width, theme.panel_border)
+}
+
+/// Renders an interactive scrollable settings menu over `items` (toggles, sliders,
+/// and action buttons). Returns `true` if any item changed or was triggered.
+pub fn settings_menu(
+    mut ctx: ui_im.UiContext,
+    panel_rect: ui_im.Rect,
+    mut items: List[SettingItem],
+    row_height: f32,
+    text_scale: f32,
+    scroll_id: ui_im.WidgetId,
+) -> bool {
+    let theme = ctx.theme
+    let inner = widgets.begin_panel(mut ctx, panel_rect)
+    let n = list.len(items)
+    let spacing = theme.spacing
+    let step = row_height + spacing
+    let n_f: f32 = float.from_int(n)
+    let total_h = n_f * step
+    let scroll_y = layout.begin_scroll(mut ctx, scroll_id, inner, total_h, step * 2.0f32)
+    let vis = widgets.visible_row_range(n, step, scroll_y, inner.h)
+    let mut any_changed = false
+    let mut i = vis.start
+    while i < vis.end {
+        let y = inner.y + ui_im.f32_of(i) * step - scroll_y
+        let row_r = ui_im.rect(inner.x, y, inner.w - 8.0f32, row_height)
+        let id = items[i].id
+        match items[i].kind {
+            ToggleSetting => {
+                let (nv, ch) = widgets.toggle_value_bytes(
+                    mut ctx,
+                    id,
+                    row_r,
+                    items[i].label,
+                    items[i].bool_val,
+                    text_scale,
+                )
+                if ch {
+                    items[i].bool_val = nv
+                    any_changed = true
+                }
+            },
+            SliderSetting(min_val, max_val) => {
+                let (nv, ch) = widgets.slider_id_bytes(
+                    mut ctx,
+                    id,
+                    row_r,
+                    items[i].label,
+                    items[i].f32_val,
+                    min_val,
+                    max_val,
+                    text_scale,
+                )
+                if ch {
+                    items[i].f32_val = nv
+                    any_changed = true
+                }
+            },
+            ActionSetting => {
+                let clicked = widgets.button_id_bytes(mut ctx, id, row_r, items[i].label,
+                    text_scale)
+                items[i].triggered = clicked
+                if clicked {
+                    any_changed = true
+                }
+            },
+        }
+        i = i + 1
+    }
+    layout.end_scroll(mut ctx, inner, total_h, scroll_y)
+    widgets.end_panel(mut ctx)
+    any_changed
+}
+
+/// Renders a debug overlay using the built-in 8x8 bitmap font and a frame-time bar
+/// graph with a caller-specified `target_ms` reference line and `max_ms` ceiling.
+pub fn debug_overlay(
+    mut ctx: ui_im.UiContext,
+    panel_rect: ui_im.Rect,
+    frame_times_ms: List[f32],
+    target_ms: f32,
+    max_ms: f32,
+    text_scale: f32,
+) {
+    let theme = ctx.theme
+    let inner = widgets.begin_panel(mut ctx, panel_rect)
+    let n = list.len(frame_times_ms)
+    let mut latest: f32 = 0.0f32
+    let mut avg: f32 = 0.0f32
+    if n > 0 {
+        latest = frame_times_ms[n - 1]
+        let mut sum: f32 = 0.0f32
+        let mut i: u64 = 0
+        while i < n {
+            sum = sum + frame_times_ms[i]
+            i = i + 1
+        }
+        avg = sum / ui_im.f32_of(n)
+    }
+    // Header line formatted into ctx.scratch_text with zero allocations:
+    // "MS <latest> AVG <avg> V <verts>"
+    list.clear(mut ctx.scratch_text)
+    list.push(mut ctx.scratch_text, b'M')
+    list.push(mut ctx.scratch_text, b'S')
+    list.push(mut ctx.scratch_text, b' ')
+    draw.fmt_f32_1_into(mut ctx.scratch_text, latest)
+    list.push(mut ctx.scratch_text, b' ')
+    list.push(mut ctx.scratch_text, b'A')
+    list.push(mut ctx.scratch_text, b'V')
+    list.push(mut ctx.scratch_text, b'G')
+    list.push(mut ctx.scratch_text, b' ')
+    draw.fmt_f32_1_into(mut ctx.scratch_text, avg)
+    list.push(mut ctx.scratch_text, b' ')
+    list.push(mut ctx.scratch_text, b'V')
+    list.push(mut ctx.scratch_text, b' ')
+    draw.fmt_u64_into(mut ctx.scratch_text, int.widen(ctx.draw_list.vertex_count))
+    draw_scratch_text(mut ctx, inner.x, inner.y, text_scale, theme.text_primary)
+    let cell = 8.0f32 * text_scale
+    let graph_y = inner.y + cell + 6.0f32
+    let graph_h = if float.gt(inner.h, cell + 6.0f32) {
+        inner.h - cell - 6.0f32
+    } else {
+        0.0f32
+    }
+    let graph_r = ui_im.rect(inner.x, graph_y, inner.w, graph_h)
+    draw.rect_filled(mut ctx, graph_r, theme.bg)
+    if n > 0 && float.gt(graph_h, 0.0f32) && float.gt(max_ms, 0.0f32) {
+        let bar_w = graph_r.w / ui_im.f32_of(n)
+        let mut i: u64 = 0
+        while i < n {
+            let ms = frame_times_ms[i]
+            let frac = draw.clamp_f32(ms / max_ms, 0.0f32, 1.0f32)
+            let bh = graph_r.h * frac
+            let bx = graph_r.x + ui_im.f32_of(i) * bar_w
+            let col = if float.gt(ms, target_ms) {
+                theme.danger
+            } else {
+                theme.success
+            }
+            let w = if float.gt(bar_w, 1.5f32) {
+                bar_w - 1.0f32
+            } else {
+                bar_w
+            }
+            draw.rect_filled(mut ctx, ui_im.rect(bx, graph_r.y + graph_r.h - bh, w, bh), col)
+            i = i + 1
+        }
+        let target_frac = draw.clamp_f32(target_ms / max_ms, 0.0f32, 1.0f32)
+        let ty = graph_r.y + graph_r.h * (1.0f32 - target_frac)
+        draw.rect_filled(
+            mut ctx,
+            ui_im.rect(graph_r.x, ty, graph_r.w, 1.0f32),
+            ui_im.color_with_alpha(theme.accent, 200u8),
+        )
+    }
+    widgets.end_panel(mut ctx)
+}

@@ -1,0 +1,269 @@
+/// Immediate-mode layout containers (rows, columns, anchors), scissor clip stack,
+/// and scrollable regions with persistent offset state.
+/// Computes an anchored rectangle inside `viewport` with `size` and pixel `offset`.
+pub fn anchor_rect(
+    viewport: ui_im.Rect,
+    size: math3d.Vec2,
+    anchor: ui_im.Anchor,
+    offset: math3d.Vec2,
+) -> ui_im.Rect noalloc {
+    let x = match anchor {
+        TopLeft => viewport.x + offset.x,
+        CenterLeft => viewport.x + offset.x,
+        BottomLeft => viewport.x + offset.x,
+        TopCenter => viewport.x + (viewport.w - size.x) * 0.5f32 + offset.x,
+        Center => viewport.x + (viewport.w - size.x) * 0.5f32 + offset.x,
+        BottomCenter => viewport.x + (viewport.w - size.x) * 0.5f32 + offset.x,
+        TopRight => viewport.x + viewport.w - size.x - offset.x,
+        CenterRight => viewport.x + viewport.w - size.x - offset.x,
+        BottomRight => viewport.x + viewport.w - size.x - offset.x,
+    }
+    let y = match anchor {
+        TopLeft => viewport.y + offset.y,
+        TopCenter => viewport.y + offset.y,
+        TopRight => viewport.y + offset.y,
+        CenterLeft => viewport.y + (viewport.h - size.y) * 0.5f32 + offset.y,
+        Center => viewport.y + (viewport.h - size.y) * 0.5f32 + offset.y,
+        CenterRight => viewport.y + (viewport.h - size.y) * 0.5f32 + offset.y,
+        BottomLeft => viewport.y + viewport.h - size.y - offset.y,
+        BottomCenter => viewport.y + viewport.h - size.y - offset.y,
+        BottomRight => viewport.y + viewport.h - size.y - offset.y,
+    }
+    ui_im.rect(x, y, size.x, size.y)
+}
+
+/// Returns `r` shrunk on all four sides by `pad`, clamped to non-negative size.
+pub fn inset_rect(r: ui_im.Rect, pad: f32) -> ui_im.Rect noalloc {
+    let nw = r.w - pad * 2.0f32
+    let nh = r.h - pad * 2.0f32
+    ui_im.rect(
+        r.x + pad,
+        r.y + pad,
+        if float.gt(nw, 0.0f32) {
+            nw
+        } else {
+            0.0f32
+        },
+        if float.gt(nh, 0.0f32) {
+            nh
+        } else {
+            0.0f32
+        },
+    )
+}
+
+/// Pushes a scissor rectangle intersected with the current active clip rectangle.
+pub fn push_clip(mut ctx: ui_im.UiContext, r: ui_im.Rect) -> ui_im.Rect {
+    let clipped = ui_im.rect_intersect(r, ui_im.current_clip(ctx))
+    list.push(mut ctx.clip_stack, clipped)
+    clipped
+}
+
+/// Pops the top scissor rectangle (preserving the root viewport clip).
+pub fn pop_clip(mut ctx: ui_im.UiContext) {
+    if list.len(ctx.clip_stack) > 1 {
+        let _ = list.pop(mut ctx.clip_stack)
+    }
+}
+
+/// Begins a horizontal row layout inside `bounds` with `spacing` pixels between items.
+pub fn begin_row(mut ctx: ui_im.UiContext, bounds: ui_im.Rect, spacing: f32) {
+    let frame = ui_im.LayoutFrame(
+        dir: Row,
+        bounds: bounds,
+        cursor_x: bounds.x,
+        cursor_y: bounds.y,
+        spacing: spacing,
+        line_extent: 0.0f32,
+    )
+    list.push(mut ctx.layout_stack, frame)
+}
+
+/// Ends the current row layout and returns its bounds.
+pub fn end_row(mut ctx: ui_im.UiContext) -> ui_im.Rect {
+    match list.pop(mut ctx.layout_stack) {
+        Some(f) => f.bounds,
+        None => ctx.viewport,
+    }
+}
+
+/// Begins a vertical column layout inside `bounds` with `spacing` pixels between items.
+pub fn begin_column(mut ctx: ui_im.UiContext, bounds: ui_im.Rect, spacing: f32) {
+    let frame = ui_im.LayoutFrame(
+        dir: Column,
+        bounds: bounds,
+        cursor_x: bounds.x,
+        cursor_y: bounds.y,
+        spacing: spacing,
+        line_extent: 0.0f32,
+    )
+    list.push(mut ctx.layout_stack, frame)
+}
+
+/// Ends the current column layout and returns its bounds.
+pub fn end_column(mut ctx: ui_im.UiContext) -> ui_im.Rect {
+    match list.pop(mut ctx.layout_stack) {
+        Some(f) => f.bounds,
+        None => ctx.viewport,
+    }
+}
+
+/// Allocates the next `(w, h)` rectangle from the top layout container and advances its cursor.
+/// If `w <= 0`, stretches to the container's remaining width; if `h <= 0`, stretches to remaining height.
+pub fn next_rect(mut ctx: ui_im.UiContext, w: f32, h: f32) -> ui_im.Rect noalloc {
+    let n = list.len(ctx.layout_stack)
+    if n == 0 {
+        let rw = if float.gt(w, 0.0f32) {
+            w
+        } else {
+            ctx.viewport.w
+        }
+        let rh = if float.gt(h, 0.0f32) {
+            h
+        } else {
+            ctx.viewport.h
+        }
+        return ui_im.rect(ctx.viewport.x, ctx.viewport.y, rw, rh)
+    }
+    let idx = n - 1
+    let mut f = ctx.layout_stack[idx]
+    let rem_w = f.bounds.x + f.bounds.w - f.cursor_x
+    let rem_h = f.bounds.y + f.bounds.h - f.cursor_y
+    let rw = if float.gt(w, 0.0f32) {
+        w
+    } else if float.gt(rem_w, 0.0f32) {
+        rem_w
+    } else {
+        0.0f32
+    }
+    let rh = if float.gt(h, 0.0f32) {
+        h
+    } else if float.gt(rem_h, 0.0f32) {
+        rem_h
+    } else {
+        0.0f32
+    }
+    let out = ui_im.rect(f.cursor_x, f.cursor_y, rw, rh)
+    match f.dir {
+        Row => {
+            f.cursor_x = f.cursor_x + rw + f.spacing
+            if float.gt(rh, f.line_extent) {
+                f.line_extent = rh
+            }
+        },
+        Column => {
+            f.cursor_y = f.cursor_y + rh + f.spacing
+            if float.gt(rw, f.line_extent) {
+                f.line_extent = rw
+            }
+        },
+    }
+    let _ = list.set(mut ctx.layout_stack, idx, f)
+    out
+}
+
+/// Advances the active layout cursor by `px` pixels without emitting a rectangle.
+pub fn spacer(mut ctx: ui_im.UiContext, px: f32) noalloc {
+    let n = list.len(ctx.layout_stack)
+    if n == 0 {
+        return
+    }
+    let idx = n - 1
+    let mut f = ctx.layout_stack[idx]
+    match f.dir {
+        Row => {
+            f.cursor_x = f.cursor_x + px
+        },
+        Column => {
+            f.cursor_y = f.cursor_y + px
+        },
+    }
+    let _ = list.set(mut ctx.layout_stack, idx, f)
+}
+
+/// Begins a clipped vertical scroll region identified by `id`. Applies mouse-wheel
+/// `scroll_delta.y` when the pointer is inside `view_rect`, clamps the scroll offset
+/// to `[0, max(0, content_height - view_rect.h)]`, persists it in `ctx.states`,
+/// pushes a scissor clip, and returns the clamped `scroll_y`.
+pub fn begin_scroll(
+    mut ctx: ui_im.UiContext,
+    id: ui_im.WidgetId,
+    view_rect: ui_im.Rect,
+    content_height: f32,
+    wheel_step: f32,
+) -> f32 {
+    let clipped = push_clip(mut ctx, view_rect)
+    let max_scroll = if float.gt(content_height, view_rect.h) {
+        content_height - view_rect.h
+    } else {
+        0.0f32
+    }
+    let mut scroll_y: f32 = 0.0f32
+    match ui_im.state_slot_index(mut ctx, id) {
+        Some(idx) => {
+            let mut st = ctx.states[idx]
+            scroll_y = st.scroll_y
+            if ui_im.rect_contains(clipped, ctx.input.pointer) && !float.eq(
+                ctx.input.scroll_delta.y, 0.0f32) {
+                scroll_y = scroll_y - ctx.input.scroll_delta.y * wheel_step
+            }
+            scroll_y = draw.clamp_f32(scroll_y, 0.0f32, max_scroll)
+            st.scroll_y = scroll_y
+            let _ = list.set(mut ctx.states, idx, st)
+        },
+        None => {
+            scroll_y = 0.0f32
+        },
+    }
+    scroll_y
+}
+
+/// Sets a scroll region's persisted vertical offset directly (clamped to `[0, max_scroll]`).
+pub fn set_scroll_y(
+    mut ctx: ui_im.UiContext,
+    id: ui_im.WidgetId,
+    scroll_y: f32,
+    max_scroll: f32,
+) noalloc {
+    let limit = if float.gt(max_scroll, 0.0f32) {
+        max_scroll
+    } else {
+        0.0f32
+    }
+    match ui_im.state_slot_index(mut ctx, id) {
+        Some(idx) => {
+            let mut st = ctx.states[idx]
+            st.scroll_y = draw.clamp_f32(scroll_y, 0.0f32, limit)
+            let _ = list.set(mut ctx.states, idx, st)
+        },
+        None => {},
+    }
+}
+
+/// Ends the active scroll region and optionally draws a vertical scrollbar thumb.
+pub fn end_scroll(
+    mut ctx: ui_im.UiContext,
+    view_rect: ui_im.Rect,
+    content_height: f32,
+    scroll_y: f32,
+) {
+    let theme = ctx.theme
+    if float.gt(content_height, view_rect.h) && float.gt(view_rect.w, 8.0f32) && float.gt(
+        view_rect.h, 8.0f32) {
+        let bar_w: f32 = 4.0f32
+        let track = ui_im.rect(view_rect.x + view_rect.w - bar_w - 2.0f32, view_rect.y + 2.0f32,
+            bar_w, view_rect.h - 4.0f32)
+        draw.rect_filled(mut ctx, track, ui_im.color_with_alpha(theme.widget_bg, 160u8))
+        let ratio = view_rect.h / content_height
+        let thumb_h = draw.clamp_f32(track.h * ratio, 12.0f32, track.h)
+        let max_scroll = content_height - view_rect.h
+        let t = if float.gt(max_scroll, 0.0f32) {
+            draw.clamp_f32(scroll_y / max_scroll, 0.0f32, 1.0f32)
+        } else {
+            0.0f32
+        }
+        let thumb_y = track.y + (track.h - thumb_h) * t
+        draw.rect_filled(mut ctx, ui_im.rect(track.x, thumb_y, bar_w, thumb_h), theme.accent)
+    }
+    pop_clip(mut ctx)
+}

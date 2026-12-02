@@ -1,0 +1,806 @@
+/// Laws for `hirsel.ai/ui_im`.
+/// Each law names the bug it catches and checks against an independent oracle.
+fn make_ascii_bytes(s: String) -> Bytes {
+    let src = string.as_bytes(s)
+    let mut out: Bytes = list.with_capacity(list.len(src))
+    list.append(mut out, src)
+    out
+}
+
+fn rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
+    let t: f32 = float.narrow(std.rand.float64(mut rng))
+    float.mul_add(hi - lo, t, lo)
+}
+
+/// bug: Unclipped or mis-clipped quads escaping their command's scissor rectangle,
+///      or wrong UV interpolation along clipped edges.
+/// oracle: Independent rectangle intersection arithmetic checking every emitted
+///         vertex of every command against its command's scissor bounds, plus exact
+///         hand-derived UV coordinates on a partially clipped quad.
+@test
+pub fn geometry_quads_clipped_inside_scissor() -> Result[(), String] {
+    let mut ctx = ui_im.new_context(4096, 6144, 256, 64, 64)
+    let inp = ui_im.empty_input()
+    ui_im.begin_frame(mut ctx, 1280.0f32, 720.0f32, inp)
+    // Hand-derived partial clip UV check:
+    // Quad [100, 200] x [50, 150] with UVs [0, 1] x [0, 1], clipped to [125, 175] x [75, 125].
+    // Expected clipped quad: [125, 175] x [75, 125] with UVs [0.25, 0.75] x [0.25, 0.75].
+    let clip_a = ui_im.rect(125.0f32, 75.0f32, 50.0f32, 50.0f32)
+    let _ = layout.push_clip(mut ctx, clip_a)
+    draw.rect_textured(
+        mut ctx,
+        ui_im.rect(100.0f32, 50.0f32, 100.0f32, 100.0f32),
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        1.0f32,
+        ui_im.color_rgba(255, 255, 255, 255),
+        2u32,
+    )
+    if ctx.draw_list.vertex_count != 4u32 {
+        return Error("expected 4 vertices for partially clipped quad")
+    }
+    let uv0 = draw.read_vertex_uv(ctx.draw_list, 0)
+    let uv2 = draw.read_vertex_uv(ctx.draw_list, 2)
+    if !float.eq(uv0.x, 0.25f32) || !float.eq(uv0.y, 0.25f32) || !float.eq(uv2.x, 0.75f32) ||
+        !float.eq(uv2.y, 0.75f32) {
+        return Error("clipped quad UV interpolation mismatch")
+    }
+    // Completely outside quad must emit zero vertices.
+    draw.rect_filled(
+        mut ctx,
+        ui_im.rect(300.0f32, 300.0f32, 40.0f32, 40.0f32),
+        ui_im.color_rgba(255, 0, 0, 255),
+    )
+    if ctx.draw_list.vertex_count != 4u32 {
+        return Error("off-scissor quad should not emit vertices")
+    }
+    layout.pop_clip(mut ctx)
+    // Randomized stress: nested clips and arbitrary quads including negative/oversized coords.
+    let mut rng = std.rand.new(0x42290001u64, 0x9e3779b9u64)
+    let mut c: u64 = 0
+    while c < 12 {
+        let cx = rand_f32(mut rng, 0.0f32, 900.0f32)
+        let cy = rand_f32(mut rng, 0.0f32, 500.0f32)
+        let cw = rand_f32(mut rng, 40.0f32, 350.0f32)
+        let ch = rand_f32(mut rng, 40.0f32, 220.0f32)
+        let _ = layout.push_clip(mut ctx, ui_im.rect(cx, cy, cw, ch))
+        let mut q: u64 = 0
+        while q < 24 {
+            let qx = rand_f32(mut rng, -100.0f32, 1300.0f32)
+            let qy = rand_f32(mut rng, -100.0f32, 800.0f32)
+            let qw = rand_f32(mut rng, 1.0f32, 400.0f32)
+            let qh = rand_f32(mut rng, 1.0f32, 300.0f32)
+            draw.rect_filled(mut ctx, ui_im.rect(qx, qy, qw, qh), ui_im.color_rgba(80, 160, 240,
+                255))
+            q = q + 1
+        }
+        layout.pop_clip(mut ctx)
+        c = c + 1
+    }
+    ui_im.end_frame(mut ctx)
+    // Oracle check: every vertex referenced by every command lies inside that command's scissor rect.
+    let cmd_n: u64 = int.widen(ctx.draw_list.command_count)
+    if cmd_n == 0 {
+        return Error("expected non-zero draw commands")
+    }
+    let mut ci: u64 = 0
+    while ci < cmd_n {
+        let cmd = draw.read_command(ctx.draw_list, ci)
+        let clip_x0 = cmd.clip.x
+        let clip_y0 = cmd.clip.y
+        let clip_x1 = cmd.clip.x + cmd.clip.w
+        let clip_y1 = cmd.clip.y + cmd.clip.h
+        let first: u64 = int.widen(cmd.first_index)
+        let count: u64 = int.widen(cmd.index_count)
+        let mut k: u64 = 0
+        while k < count {
+            let v_idx: u64 = int.widen(draw.read_index(ctx.draw_list, first + k))
+            let p = draw.read_vertex_pos(ctx.draw_list, v_idx)
+            if float.lt(p.x, clip_x0) || float.gt(p.x, clip_x1) || float.lt(p.y, clip_y0) ||
+                float.gt(p.y, clip_y1) {
+                return Error("emitted vertex escaped command scissor rectangle")
+            }
+            k = k + 1
+        }
+        ci = ci + 1
+    }
+    Ok(())
+}
+
+/// bug: Clicking inside a button misses it, reports a sibling, or resolves
+///      overlapping widgets in wrong draw order.
+/// oracle: Independent reverse draw-order point-in-rectangle check over both
+///         non-overlapping and 3-way overlapping buttons.
+@test
+pub fn hit_testing_single_and_overlapping_draw_order() -> Result[(), String] {
+    let mut ctx = ui_im.new_context(1024, 1536, 64, 64, 64)
+    let lbl_a = make_ascii_bytes("Alpha")
+    let lbl_b = make_ascii_bytes("Beta")
+    let lbl_c = make_ascii_bytes("Gamma")
+    let id_a = ui_im.widget_id(101u64)
+    let id_b = ui_im.widget_id(202u64)
+    let id_c = ui_im.widget_id(303u64)
+    // A: [10, 110] x [10, 60]
+    // B: [60, 160] x [30, 80] (overlaps A on [60, 110] x [30, 60])
+    // C: [80, 180] x [40, 90] (overlaps A and B on [80, 110] x [40, 60])
+    let ra = ui_im.rect(10.0f32, 10.0f32, 100.0f32, 50.0f32)
+    let rb = ui_im.rect(60.0f32, 30.0f32, 100.0f32, 50.0f32)
+    let rc = ui_im.rect(80.0f32, 40.0f32, 100.0f32, 50.0f32)
+    // Frame 1: warm up hit regions with pointer outside.
+    let mut inp = ui_im.empty_input()
+    inp.pointer = math3d.Vec2(x: 500.0f32, y: 500.0f32)
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, inp)
+    let _ = widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32)
+    let _ = widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32)
+    let _ = widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32)
+    ui_im.end_frame(mut ctx)
+    // Direct hit_test checks on frame 1 geometry:
+    match ui_im.hit_test(ctx, math3d.Vec2(x: 20.0f32, y: 20.0f32)) {
+        Some(w) => {
+            if w.value != id_a.value {
+                return Error("A-only region did not hit A")
+            }
+        },
+        None => return Error("A-only region missed"),
+    }
+    match ui_im.hit_test(ctx, math3d.Vec2(x: 70.0f32, y: 45.0f32)) {
+        Some(w) => {
+            if w.value != id_b.value {
+                return Error("A+B overlap did not resolve to later-drawn B")
+            }
+        },
+        None => return Error("A+B overlap missed"),
+    }
+    match ui_im.hit_test(ctx, math3d.Vec2(x: 95.0f32, y: 50.0f32)) {
+        Some(w) => {
+            if w.value != id_c.value {
+                return Error("A+B+C overlap did not resolve to topmost C")
+            }
+        },
+        None => return Error("A+B+C overlap missed"),
+    }
+    match ui_im.hit_test(ctx, math3d.Vec2(x: 5.0f32, y: 5.0f32)) {
+        Some(_) => return Error("outside click unexpectedly hit a button"),
+        None => {},
+    }
+    // Frame 2: click inside A+B+C overlap — only C must report clicked!
+    let mut click_c = ui_im.empty_input()
+    click_c.pointer = math3d.Vec2(x: 95.0f32, y: 50.0f32)
+    click_c.pointer_down = true
+    click_c.pointer_pressed = true
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, click_c)
+    let ca = widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32)
+    let cb = widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32)
+    let cc = widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32)
+    ui_im.end_frame(mut ctx)
+    if ca || cb || !cc {
+        return Error("overlapping click must trigger only topmost button C")
+    }
+    match ui_im.clicked_widget(ctx) {
+        Some(w) => {
+            if w.value != id_c.value {
+                return Error("clicked_widget did not match topmost button C")
+            }
+        },
+        None => return Error("clicked_widget was None on click"),
+    }
+    // Frame 3: click inside A-only region — only A must report clicked!
+    let mut click_a = ui_im.empty_input()
+    click_a.pointer = math3d.Vec2(x: 25.0f32, y: 20.0f32)
+    click_a.pointer_down = true
+    click_a.pointer_pressed = true
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, click_a)
+    let ca2 = widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32)
+    let cb2 = widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32)
+    let cc2 = widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32)
+    ui_im.end_frame(mut ctx)
+    if !ca2 || cb2 || cc2 {
+        return Error("A-only click must trigger only button A")
+    }
+    Ok(())
+}
+
+/// bug: Widget state (slider drag/value, toggle, scroll offset) shifts to another
+///      widget when siblings are inserted before it on a subsequent frame.
+/// oracle: Tracked slider + scroll region retain their exact persisted state across
+///         frames after 4 new sibling widgets are inserted before them.
+@test
+pub fn identity_persists_across_sibling_insertions() -> Result[(), String] {
+    let mut ctx = ui_im.new_context(2048, 3072, 128, 128, 64)
+    let slider_lbl = make_ascii_bytes("Volume")
+    let scroll_lbl = make_ascii_bytes("LogList")
+    let sib_lbl = make_ascii_bytes("Sibling")
+    let slider_r = ui_im.rect(20.0f32, 100.0f32, 200.0f32, 24.0f32)
+    let scroll_r = ui_im.rect(20.0f32, 140.0f32, 200.0f32, 100.0f32)
+    // Frame 1: start dragging slider at 50% (x = 120) and scroll the list down.
+    let mut inp1 = ui_im.empty_input()
+    inp1.pointer = math3d.Vec2(x: 120.0f32, y: 112.0f32)
+    inp1.pointer_down = true
+    inp1.pointer_pressed = true
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, inp1)
+    let sid = ui_im.id_from_bytes(ctx, slider_lbl)
+    let scid = ui_im.id_from_bytes(ctx, scroll_lbl)
+    let (v1, _) = widgets.slider_id_bytes(mut ctx, sid, slider_r, slider_lbl, 0.0f32, 0.0f32,
+        100.0f32, 1.0f32)
+    layout.set_scroll_y(mut ctx, scid, 42.0f32, 200.0f32)
+    let _ = layout.begin_scroll(mut ctx, scid, scroll_r, 300.0f32, 20.0f32)
+    layout.end_scroll(mut ctx, scroll_r, 300.0f32, 42.0f32)
+    ui_im.end_frame(mut ctx)
+    if !float.eq(v1, 50.0f32) {
+        return Error("initial slider drag did not reach 50.0")
+    }
+    // Frame 2: insert 4 new sibling widgets BEFORE the slider and scroll region,
+    // while continuing to drag the pointer to x = 170 (75%) with pointer_pressed = false!
+    let mut inp2 = ui_im.empty_input()
+    inp2.pointer = math3d.Vec2(x: 170.0f32, y: 112.0f32)
+    inp2.pointer_down = true
+    inp2.pointer_pressed = false
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, inp2)
+    let mut k: u64 = 0
+    while k < 4 {
+        ui_im.push_id_u64(mut ctx, k + 9000u64)
+        let _ = widgets.button_bytes(
+            mut ctx,
+            ui_im.rect(20.0f32, 10.0f32 + ui_im.f32_of(k) * 20.0f32, 120.0f32, 18.0f32),
+            sib_lbl,
+            1.0f32,
+        )
+        ui_im.pop_id(mut ctx)
+        k = k + 1
+    }
+    let sid2 = ui_im.id_from_bytes(ctx, slider_lbl)
+    let scid2 = ui_im.id_from_bytes(ctx, scroll_lbl)
+    let (v2, changed2) = widgets.slider_id_bytes(mut ctx, sid2, slider_r, slider_lbl, v1, 0.0f32,
+        100.0f32, 1.0f32)
+    let sy2 = layout.begin_scroll(mut ctx, scid2, scroll_r, 300.0f32, 20.0f32)
+    layout.end_scroll(mut ctx, scroll_r, 300.0f32, sy2)
+    ui_im.end_frame(mut ctx)
+    if !changed2 || !float.eq(v2, 75.0f32) {
+        return Error("slider lost drag state after sibling insertion")
+    }
+    if !float.eq(sy2, 42.0f32) {
+        return Error("scroll region lost scroll_y after sibling insertion")
+    }
+    Ok(())
+}
+
+fn build_test_scoreboard_rows(count: u64) -> List[hud.ScoreboardRow] {
+    let mut rows: List[hud.ScoreboardRow] = list.with_capacity(count)
+    let mut rng = std.rand.new(0x42290256u64, 0x12345678u64)
+    let mut i: u64 = 0
+    while i < count {
+        let mut name: Bytes = list.with_capacity(8)
+        list.push(mut name, b'P')
+        draw.fmt_u64_into(mut name, i)
+        let score: i64 = int.truncate(std.rand.next(mut rng) % 10000u64)
+        let elims: u32 = int.truncate(std.rand.next(mut rng) % 120u64)
+        let deaths: u32 = int.truncate(std.rand.next(mut rng) % 80u64)
+        let ping: u32 = int.truncate(10u64 + (std.rand.next(mut rng) % 190u64))
+        list.push(
+            mut rows,
+            hud.ScoreboardRow(
+                id: count - i,
+                name: take name,
+                team: int.truncate(i % 2u64),
+                score: score,
+                eliminations: elims,
+                deaths: deaths,
+                ping_ms: ping,
+            ),
+        )
+        i = i + 1
+    }
+    rows
+}
+
+fn near(a: f32, b: f32) -> bool {
+    float.le(float.abs(a - b), 1.0e-4f32)
+}
+
+fn alpha_at(atlas: Bytes, x: u64, y: u64) -> u8 {
+    atlas[(y * 128 + x) * 4 + 3]
+}
+
+fn oracle_key(r: hud.ScoreboardRow, key: hud.ScoreSortKey) -> i64 {
+    match key {
+        ByScore => r.score,
+        ByEliminations => int.widen(r.eliminations),
+        ByDeaths => int.widen(r.deaths),
+        ByPing => int.widen(r.ping_ms),
+        ById => int.truncate(r.id),
+    }
+}
+
+/// Independent order oracle: `order` is a permutation of `0..n`, keys are monotonic in the
+/// requested direction, and equal keys appear in ascending `id`.
+fn check_sorted(
+    rows: List[hud.ScoreboardRow],
+    order: List[u32],
+    key: hud.ScoreSortKey,
+    ascending: bool,
+) -> Result[(), String] {
+    let n = list.len(rows)
+    if list.len(order) != n {
+        return Error("scoreboard order is not a permutation: wrong length")
+    }
+    let mut seen: List[bool] = list.with_capacity(n)
+    list.fill(mut seen, n, false)
+    let mut i: u64 = 0
+    while i < n {
+        let ix: u64 = int.widen(order[i])
+        if ix >= n || seen[ix] {
+            return Error("scoreboard order is not a permutation: index repeated or out of range")
+        }
+        let _ = list.set(mut seen, ix, true)
+        i = i + 1
+    }
+    let mut j: u64 = 0
+    while j + 1 < n {
+        let a = rows[int.widen(order[j])]
+        let b = rows[int.widen(order[j + 1])]
+        let ka = oracle_key(a, key)
+        let kb = oracle_key(b, key)
+        let in_order = if ka == kb {
+            a.id < b.id
+        } else if ascending {
+            ka < kb
+        } else {
+            ka > kb
+        }
+        if !in_order {
+            return Error("scoreboard rows out of order for the requested key")
+        }
+        j = j + 1
+    }
+    Ok(())
+}
+
+/// Every vertex of the frame lies inside `area` (rectangle arithmetic).
+fn check_inside(dl: ui_im.DrawList, area: ui_im.Rect) -> Result[(), String] {
+    let n: u64 = int.widen(dl.vertex_count)
+    let mut v: u64 = 0
+    while v < n {
+        let p = draw.read_vertex_pos(dl, v)
+        if float.lt(p.x, area.x) || float.gt(p.x, area.x + area.w) || float.lt(p.y, area.y) ||
+            float.gt(p.y, area.y + area.h) {
+            return Error("scoreboard emitted a vertex outside its area")
+        }
+        v = v + 1
+    }
+    Ok(())
+}
+
+/// bug: Scoreboard sorts incorrectly, breaks ties non-deterministically, or emits
+///      quads for rows outside the visible scroll viewport.
+/// oracle: A law-local key comparison with an ascending-id tie-break and a permutation
+///         check over all 256 rows for three keys, the visible row slice hand-derived from
+///         scroll offset / row height at three positions, and every emitted vertex inside
+///         the scoreboard rectangle.
+@test
+pub fn scoreboard_256_rows_sort_and_virtual_scroll() -> Result[(), String] {
+    let rows = build_test_scoreboard_rows(256)
+    let mut order: List[u32] = list.with_capacity(256)
+    let mut ctx = ui_im.new_context(16384, 24576, 256, 128, 64)
+    let sb_rect = ui_im.rect(100.0f32, 60.0f32, 600.0f32, 224.0f32)
+    // header = 24px, body = 200px, row_height = 20px => exactly 10 visible rows!
+    let sb_id = ui_im.widget_id(777u64)
+    // 1. Sort descending by score, scroll_y = 0 -> visible [0, 10)
+    let inp = ui_im.empty_input()
+    ui_im.begin_frame(mut ctx, 1280.0f32, 720.0f32, inp)
+    let out0 = hud.scoreboard(
+        mut ctx,
+        sb_rect,
+        rows,
+        mut order,
+        ByScore,
+        false,
+        20.0f32,
+        24.0f32,
+        1.0f32,
+        sb_id,
+    )
+    ui_im.end_frame(mut ctx)
+    if out0.total_rows != 256 || out0.visible_start != 0 || out0.visible_end != 10 {
+        return Error("expected visible range [0, 10) at scroll_y = 0")
+    }
+    check_sorted(rows, order, ByScore, false)?
+    check_inside(ctx.draw_list, sb_rect)?
+    // 2. Scroll to middle (scroll_y = 2000px = row 100), sort ascending by ping.
+    layout.set_scroll_y(mut ctx, sb_id, 2000.0f32, 256.0f32 * 20.0f32 - 200.0f32)
+    ui_im.begin_frame(mut ctx, 1280.0f32, 720.0f32, inp)
+    let out_mid = hud.scoreboard(
+        mut ctx,
+        sb_rect,
+        rows,
+        mut order,
+        ByPing,
+        true,
+        20.0f32,
+        24.0f32,
+        1.0f32,
+        sb_id,
+    )
+    ui_im.end_frame(mut ctx)
+    if out_mid.visible_start != 100 || out_mid.visible_end != 110 {
+        return Error("expected visible range [100, 110) at scroll_y = 2000")
+    }
+    check_sorted(rows, order, ByPing, true)?
+    check_inside(ctx.draw_list, sb_rect)?
+    // 3. Scroll to bottom (max_scroll = 256*20 - 200 = 4920px -> rows [246, 256)).
+    layout.set_scroll_y(mut ctx, sb_id, 99999.0f32, 256.0f32 * 20.0f32 - 200.0f32)
+    ui_im.begin_frame(mut ctx, 1280.0f32, 720.0f32, inp)
+    let out_bot = hud.scoreboard(
+        mut ctx,
+        sb_rect,
+        rows,
+        mut order,
+        ByEliminations,
+        false,
+        20.0f32,
+        24.0f32,
+        1.0f32,
+        sb_id,
+    )
+    ui_im.end_frame(mut ctx)
+    if out_bot.visible_start != 246 || out_bot.visible_end != 256 {
+        return Error("expected visible range [246, 256) at bottom scroll")
+    }
+    check_sorted(rows, order, ByEliminations, false)?
+    check_inside(ctx.draw_list, sb_rect)
+}
+
+/// bug: Hidden heap allocations during per-frame HUD or 256-row scoreboard rendering.
+/// oracle: Runs a warm-up frame, then executes both a full HUD frame and a 256-row
+///         scoreboard frame inside `bound bytes 0` and requires zero bytes admitted.
+@test
+pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), String] {
+    let mut ctx = ui_im.new_context(16384, 24576, 512, 256, 128)
+    let rows = build_test_scoreboard_rows(256)
+    let mut order: List[u32] = list.with_capacity(256)
+    // Preallocate HUD inputs outside the zero-alloc scope.
+    let mut feed: List[hud.KillfeedEntry] = list.with_capacity(4)
+    list.push(
+        mut feed,
+        hud.KillfeedEntry(
+            actor: make_ascii_bytes("UnitA"),
+            action: make_ascii_bytes(">"),
+            target: make_ascii_bytes("UnitB"),
+            age_sec: 1.0f32,
+            max_age_sec: 5.0f32,
+            actor_color: ui_im.color_rgba(80, 180, 255, 255),
+            target_color: ui_im.color_rgba(255, 100, 100, 255),
+        ),
+    )
+    let mut squad: List[hud.SquadMember] = list.with_capacity(4)
+    list.push(
+        mut squad,
+        hud.SquadMember(
+            name: make_ascii_bytes("Lead"),
+            role_tag: make_ascii_bytes("[1]"),
+            health_frac: 0.85f32,
+            alive: true,
+            accent: ui_im.color_rgba(66, 200, 120, 255),
+        ),
+    )
+    let mut compass_markers: List[hud.CompassMarker] = list.with_capacity(2)
+    list.push(
+        mut compass_markers,
+        hud.CompassMarker(angle_rad: 0.25f32, color: ui_im.color_rgba(255, 200, 40, 255),
+            size: 6.0f32),
+    )
+    let mut map_markers: List[hud.MinimapMarker] = list.with_capacity(2)
+    list.push(
+        mut map_markers,
+        hud.MinimapMarker(
+            pos: math3d.Vec2(x: 120.0f32, y: 180.0f32),
+            color: ui_im.color_rgba(255, 80, 80, 255),
+            size: 5.0f32,
+        ),
+    )
+    let mut settings: List[hud.SettingItem] = list.with_capacity(3)
+    list.push(
+        mut settings,
+        hud.SettingItem(
+            id: ui_im.widget_id(1001u64),
+            label: make_ascii_bytes("VSync"),
+            kind: ToggleSetting,
+            bool_val: true,
+            f32_val: 0.0f32,
+            triggered: false,
+        ),
+    )
+    list.push(
+        mut settings,
+        hud.SettingItem(
+            id: ui_im.widget_id(1002u64),
+            label: make_ascii_bytes("Gain"),
+            kind: SliderSetting(min_val: 0.0f32, max_val: 1.0f32),
+            bool_val: false,
+            f32_val: 0.6f32,
+            triggered: false,
+        ),
+    )
+    let mut frame_times: List[f32] = list.with_capacity(32)
+    let mut fi: u64 = 0
+    while fi < 32 {
+        list.push(mut frame_times, 8.0f32 + ui_im.f32_of(fi % 5u64))
+        fi = fi + 1
+    }
+    let xhair = hud.CrosshairConfig(
+        gap: 4.0f32,
+        length: 10.0f32,
+        thickness: 2.0f32,
+        spread_px: 2.0f32,
+        dot_size: 2.0f32,
+        outline_px: 1.0f32,
+        color: ui_im.color_rgba(255, 255, 255, 255),
+        outline_color: ui_im.color_rgba(0, 0, 0, 200),
+    )
+    let inp = ui_im.empty_input()
+    let sb_id = ui_im.widget_id(5001u64)
+    let set_id = ui_im.widget_id(5002u64)
+    let mut packed_out: Bytes = list.with_capacity(524288)
+    // Warm-up frame populates persistent widget state slots.
+    ui_im.begin_frame(mut ctx, 1920.0f32, 1080.0f32, inp)
+    hud.killfeed(mut ctx, ui_im.rect(1500.0f32, 20.0f32, 400.0f32, 120.0f32), feed, 4, 22.0f32,
+        1.0f32)
+    hud.squad_list(mut ctx, ui_im.rect(20.0f32, 820.0f32, 240.0f32, 160.0f32), squad, 32.0f32,
+        1.0f32)
+    hud.crosshair(mut ctx, math3d.Vec2(x: 960.0f32, y: 540.0f32), xhair)
+    hud.compass(
+        mut ctx,
+        ui_im.rect(710.0f32, 16.0f32, 500.0f32, 32.0f32),
+        0.5f32,
+        math3d.FRAC_PI_2,
+        compass_markers,
+        1.0f32,
+    )
+    hud.minimap_frame(
+        mut ctx,
+        ui_im.rect(20.0f32, 20.0f32, 200.0f32, 200.0f32),
+        3u32,
+        math3d.Vec2(x: 100.0f32, y: 100.0f32),
+        0.5f32,
+        math3d.Vec2(x: 0.0f32, y: 0.0f32),
+        math3d.Vec2(x: 256.0f32, y: 256.0f32),
+        map_markers,
+    )
+    let _ = hud.settings_menu(
+        mut ctx,
+        ui_im.rect(1400.0f32, 300.0f32, 320.0f32, 240.0f32),
+        mut settings,
+        28.0f32,
+        1.0f32,
+        set_id,
+    )
+    hud.debug_overlay(
+        mut ctx,
+        ui_im.rect(20.0f32, 240.0f32, 260.0f32, 110.0f32),
+        frame_times,
+        16.6f32,
+        33.3f32,
+        1.0f32,
+    )
+    let _ = hud.scoreboard(
+        mut ctx,
+        ui_im.rect(400.0f32, 120.0f32, 800.0f32, 424.0f32),
+        rows,
+        mut order,
+        ByScore,
+        false,
+        20.0f32,
+        24.0f32,
+        1.0f32,
+        sb_id,
+    )
+    ui_im.end_frame(mut ctx)
+    // Measured HUD + 256-row scoreboard frame strictly under `bound bytes 0`.
+    let res = bound bytes 0 {
+        ui_im.begin_frame(mut ctx, 1920.0f32, 1080.0f32, inp)
+        hud.killfeed(
+            mut ctx,
+            ui_im.rect(1500.0f32, 20.0f32, 400.0f32, 120.0f32),
+            feed,
+            4,
+            22.0f32,
+            1.0f32,
+        )
+        hud.squad_list(
+            mut ctx,
+            ui_im.rect(20.0f32, 820.0f32, 240.0f32, 160.0f32),
+            squad,
+            32.0f32,
+            1.0f32,
+        )
+        hud.crosshair(mut ctx, math3d.Vec2(x: 960.0f32, y: 540.0f32), xhair)
+        hud.compass(
+            mut ctx,
+            ui_im.rect(710.0f32, 16.0f32, 500.0f32, 32.0f32),
+            0.75f32,
+            math3d.FRAC_PI_2,
+            compass_markers,
+            1.0f32,
+        )
+        hud.minimap_frame(
+            mut ctx,
+            ui_im.rect(20.0f32, 20.0f32, 200.0f32, 200.0f32),
+            3u32,
+            math3d.Vec2(x: 110.0f32, y: 120.0f32),
+            0.75f32,
+            math3d.Vec2(x: 0.0f32, y: 0.0f32),
+            math3d.Vec2(x: 256.0f32, y: 256.0f32),
+            map_markers,
+        )
+        let _ = hud.settings_menu(
+            mut ctx,
+            ui_im.rect(1400.0f32, 300.0f32, 320.0f32, 240.0f32),
+            mut settings,
+            28.0f32,
+            1.0f32,
+            set_id,
+        )
+        hud.debug_overlay(
+            mut ctx,
+            ui_im.rect(20.0f32, 240.0f32, 260.0f32, 110.0f32),
+            frame_times,
+            16.6f32,
+            33.3f32,
+            1.0f32,
+        )
+        let sb_out = hud.scoreboard(
+            mut ctx,
+            ui_im.rect(400.0f32, 120.0f32, 800.0f32, 424.0f32),
+            rows,
+            mut order,
+            ByScore,
+            false,
+            20.0f32,
+            24.0f32,
+            1.0f32,
+            sb_id,
+        )
+        ui_im.end_frame(mut ctx)
+        draw.pack_draw_list(mut packed_out, ctx.draw_list)
+        sb_out
+    }
+    match res {
+        Ok(sb_out) => {
+            if sb_out.total_rows != 256 || ctx.draw_list.vertex_count == 0u32 {
+                return Error("zero-alloc frame produced empty output")
+            }
+            let magic: u32 = list.word_le(packed_out, 0)
+            if magic != ui_im.DRAW_LIST_MAGIC {
+                return Error("packed draw list magic mismatch")
+            }
+            Ok(())
+        },
+        Error(_) => Error("frame allocated bytes under bound bytes 0"),
+    }
+}
+
+/// bug: Corrupt SDF metrics binary encoding/decoding, wrong Chris Green screen-space
+///      distance range, or blank glyphs in the built-in 8x8 bitmap atlas.
+/// oracle: Encoded bytes at README offsets, hand-derived px range, smoothstep half-width,
+///         glyph quad placement, UVs and vertex flags, and font8x8_basic pixels of 'A'.
+@test
+pub fn sdf_metrics_codec_and_bitmap_atlas() -> Result[(), String] {
+    let mut glyphs: List[font.SdfGlyph] = list.with_capacity(2)
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 65u32,
+            u0: 0.0f32,
+            v0: 0.0f32,
+            u1: 0.125f32,
+            v1: 0.125f32,
+            bearing_x: 0.05f32,
+            bearing_y: 0.75f32,
+            width: 0.65f32,
+            height: 0.75f32,
+            advance: 0.72f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 66u32,
+            u0: 0.125f32,
+            v0: 0.0f32,
+            u1: 0.25f32,
+            v1: 0.125f32,
+            bearing_x: 0.06f32,
+            bearing_y: 0.75f32,
+            width: 0.60f32,
+            height: 0.75f32,
+            advance: 0.68f32,
+        ),
+    )
+    let orig = font.SdfFontMetrics(
+        texture_id: 4u32,
+        atlas_width: 512.0f32,
+        atlas_height: 512.0f32,
+        em_size: 48.0f32,
+        line_height: 1.2f32,
+        ascent: 0.85f32,
+        descent: 0.2f32,
+        distance_range: 6.0f32,
+        glyphs: take glyphs,
+    )
+    let mut buf: Bytes = list.new()
+    font.encode_sdf_metrics(mut buf, orig)
+    let decoded = match font.decode_sdf_metrics(buf, 4u32) {
+        Ok(m) => m,
+        Error(e) => return Error(e),
+    }
+    // The encoded table matches the README layout byte for byte at hand-picked offsets.
+    let magic: u32 = list.word_le(buf, 0)
+    let count: u32 = list.word_le(buf, 8)
+    let second_cp: u32 = list.word_le(buf, 84)
+    if magic != 0x31464453u32 || count != 2u32 || !float.eq(draw.read_f32_le(buf, 40), 6.0f32) ||
+        second_cp != 66u32 || !float.eq(draw.read_f32_le(buf, 120), 0.68f32) || list.len(buf) !=
+        124 {
+        return Error("SDF metrics bytes differ from the documented layout")
+    }
+    // Chris Green screen px range at font_size = 24, em_size = 48, distance_range = 6 => 3.0
+    let px_r = font.sdf_screen_px_range(decoded, 24.0f32)
+    if !float.eq(px_r, 3.0f32) {
+        return Error("SDF screen_px_range mismatch")
+    }
+    let hw = font.sdf_smoothstep_half_width(px_r)
+    if float.gt(float.abs(hw - (0.5f32 / 3.0f32)), 1.0e-6f32) {
+        return Error("SDF smoothstep half-width mismatch")
+    }
+    // Draw SDF text and verify pipeline mode + texture_id.
+    let mut ctx = ui_im.new_context(256, 384, 32, 32, 32)
+    let inp = ui_im.empty_input()
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    font.draw_sdf_bytes(
+        mut ctx,
+        decoded,
+        make_ascii_bytes("AB"),
+        10.0f32,
+        20.0f32,
+        24.0f32,
+        ui_im.color_rgba(255, 255, 255, 255),
+    )
+    ui_im.end_frame(mut ctx)
+    if ctx.draw_list.vertex_count != 8u32 || ctx.draw_list.command_count != 1u32 {
+        return Error("expected 8 vertices and 1 coalesced SDF command for 'AB'")
+    }
+    let cmd = draw.read_command(ctx.draw_list, 0)
+    if cmd.texture_id != 4u32 || cmd.pipeline_mode != ui_im.PIPELINE_SDF_TEXT {
+        return Error("SDF draw command metadata mismatch")
+    }
+    // Hand-derived placement at size 24, origin (10, 20), ascent 0.85 -> baseline 40.4:
+    // 'A' spans x 10 + 0.05*24 = 11.2 .. 11.2 + 0.65*24 = 26.8, y 40.4 - 0.75*24 = 22.4 .. 40.4;
+    // 'B' starts at pen 10 + 0.72*24 = 27.28, x 27.28 + 0.06*24 = 28.72.
+    let a0 = draw.read_vertex_pos(ctx.draw_list, 0)
+    let a2 = draw.read_vertex_pos(ctx.draw_list, 2)
+    let b0 = draw.read_vertex_pos(ctx.draw_list, 4)
+    if !near(a0.x, 11.2f32) || !near(a0.y, 22.4f32) || !near(a2.x, 26.8f32) || !near(a2.y,
+        40.4f32) || !near(b0.x, 28.72f32) {
+        return Error("SDF glyph quads are not where the metrics place them")
+    }
+    let b_uv = draw.read_vertex_uv(ctx.draw_list, 4)
+    if !near(b_uv.x, 0.125f32) || !near(b_uv.y, 0.0f32) {
+        return Error("SDF glyph 'B' does not sample its atlas cell")
+    }
+    // Vertex flags: pipeline mode 1 in bits 0..1, 3.0 px range as 8.8 fixed point (768).
+    if draw.read_vertex_flags(ctx.draw_list, 0) != (1u32 | (768u32 << 16)) {
+        return Error("SDF vertex flags do not carry mode 1 and px range 3.0")
+    }
+    // Verify 128x64 built-in 8x8 bitmap atlas size and non-empty 'A' glyph pixels.
+    let mut atlas: Bytes = list.new()
+    font.bitmap_atlas_rgba8(mut atlas)
+    if list.len(atlas) != 32768 {
+        return Error("bitmap atlas byte length must be 128*64*4 = 32768")
+    }
+    // font8x8_basic 'A' rows: 0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00 (bit 0 = left).
+    // Cell 0x41 - 0x20 = 33 sits at column 1, row 2 of the 16-wide grid: origin (8, 16).
+    if alpha_at(atlas, 10, 16) != 255u8 || alpha_at(atlas, 8, 16) != 0u8 || alpha_at(atlas, 8,
+        20) != 255u8 || alpha_at(atlas, 14, 20) != 0u8 || alpha_at(atlas, 9, 23) != 0u8 {
+        return Error("built-in atlas 'A' pixels differ from font8x8_basic")
+    }
+    Ok(())
+}

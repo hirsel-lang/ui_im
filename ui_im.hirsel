@@ -1,0 +1,682 @@
+/// Immediate-mode UI, HUD, and menu builder emitting a flat packed draw list.
+///
+/// All frame output is written into preallocated `Bytes` buffers so that after
+/// warm-up (or an explicit `reserve_context` call), a frame runs under
+/// `bound bytes 0` with zero heap allocation.
+pub const DRAW_LIST_MAGIC: u32 = 0x314d4955u32
+
+pub const DRAW_LIST_VERSION: u32 = 1u32
+
+pub const INDEX_FORMAT_U32: u32 = 1u32
+
+pub const VERTEX_STRIDE: u64 = 24
+
+pub const INDEX_STRIDE: u64 = 4
+
+pub const COMMAND_STRIDE: u64 = 32
+
+pub const HEADER_STRIDE: u64 = 32
+
+pub const TEXTURE_SOLID: u32 = 0u32
+
+pub const TEXTURE_BITMAP_FONT: u32 = 1u32
+
+pub const PIPELINE_SOLID: u32 = 0u32
+
+pub const PIPELINE_SDF_TEXT: u32 = 1u32
+
+pub const PIPELINE_BITMAP_TEXT: u32 = 2u32
+
+/// Axis-aligned rectangle in screen-space pixels (origin top-left, +x right, +y down).
+pub type Rect: codec {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32
+}
+
+/// Packed RGBA8 color (little-endian: R in low byte, A in high byte).
+pub type Color: codec {
+    rgba: u32
+}
+
+/// Stable 64-bit widget identifier derived from an explicit id or hashed label path.
+pub type WidgetId: codec {
+    value: u64
+}
+
+/// Nine-point viewport anchor for HUD elements and floating panels.
+pub type Anchor = TopLeft | TopCenter | TopRight | CenterLeft | Center | CenterRight | BottomLeft
+    | BottomCenter | BottomRight
+
+/// Container flow axis.
+pub type LayoutDir = Row | Column
+
+/// One active layout container on the stack.
+pub type LayoutFrame {
+    dir: LayoutDir,
+    bounds: Rect,
+    cursor_x: f32,
+    cursor_y: f32,
+    spacing: f32,
+    line_extent: f32
+}
+
+/// Per-frame pointer, keyboard, and text input filled by the caller.
+pub type InputState {
+    pointer: math3d.Vec2,
+    pointer_down: bool,
+    pointer_pressed: bool,
+    pointer_released: bool,
+    scroll_delta: math3d.Vec2,
+    key_up: bool,
+    key_down: bool,
+    key_left: bool,
+    key_right: bool,
+    key_enter: bool,
+    key_escape: bool,
+    key_tab: bool,
+    key_backspace: bool,
+    text_input: Bytes
+}
+
+/// Visual styling parameters for standard widgets.
+pub type Theme {
+    bg: Color,
+    panel_bg: Color,
+    panel_border: Color,
+    widget_bg: Color,
+    widget_hover: Color,
+    widget_active: Color,
+    accent: Color,
+    text_primary: Color,
+    text_muted: Color,
+    danger: Color,
+    success: Color,
+    padding: f32,
+    spacing: f32,
+    border_width: f32
+}
+
+/// Interactive hit region recorded in draw order during a frame.
+pub type HitRegion {
+    id: WidgetId,
+    rect: Rect,
+    order: u32
+}
+
+/// Persistent per-widget state stored in an open-addressed table keyed by `WidgetId`.
+pub type WidgetState {
+    occupied: bool,
+    id: u64,
+    scroll_y: f32,
+    value_f32: f32,
+    flag_bool: bool,
+    dragging: bool,
+    last_frame: u64
+}
+
+/// Decoded draw command matching the 32-byte packed binary command record.
+pub type DrawCommand: codec {
+    first_index: u32,
+    index_count: u32,
+    texture_id: u32,
+    pipeline_mode: u32,
+    clip: Rect
+}
+
+/// Packed draw list for one frame.
+pub type DrawList {
+    viewport_w: f32,
+    viewport_h: f32,
+    vertices: Bytes,
+    indices: Bytes,
+    commands: Bytes,
+    vertex_count: u32,
+    index_count: u32,
+    command_count: u32,
+    last_texture_id: u32,
+    last_pipeline_mode: u32,
+    last_clip: Rect,
+    has_active_cmd: bool
+}
+
+/// Preallocated immediate-mode UI context reused across frames.
+pub type UiContext {
+    frame_index: u64,
+    viewport: Rect,
+    theme: Theme,
+    input: InputState,
+    draw_list: DrawList,
+    clip_stack: List[Rect],
+    layout_stack: List[LayoutFrame],
+    id_stack: List[u64],
+    hit_regions: List[HitRegion],
+    prev_hit_regions: List[HitRegion],
+    states: List[WidgetState],
+    scratch_text: Bytes,
+    hot_id: u64,
+    active_id: u64,
+    clicked_id: u64,
+    prev_top_hit_id: u64,
+    prev_clicked_id: u64,
+    next_draw_order: u32
+}
+
+/// Converts a count or index to `f32` (exact up to 2^24).
+pub fn f32_of(n: u64) -> f32 noalloc {
+    let f: f32 = float.from_int(n)
+    f
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect noalloc {
+    Rect(x: x, y: y, w: w, h: h)
+}
+
+pub fn rect_right(r: Rect) -> f32 noalloc {
+    r.x + r.w
+}
+
+pub fn rect_bottom(r: Rect) -> f32 noalloc {
+    r.y + r.h
+}
+
+pub fn rect_is_empty(r: Rect) -> bool noalloc {
+    float.le(r.w, 0.0f32) || float.le(r.h, 0.0f32)
+}
+
+pub fn rect_contains(r: Rect, p: math3d.Vec2) -> bool noalloc {
+    if rect_is_empty(r) {
+        return false
+    }
+    float.ge(p.x, r.x) && float.lt(p.x, r.x + r.w) && float.ge(p.y, r.y) && float.lt(p.y, r.y + r.h)
+}
+
+pub fn rect_intersect(a: Rect, b: Rect) -> Rect noalloc {
+    let x0 = if float.gt(a.x, b.x) {
+        a.x
+    } else {
+        b.x
+    }
+    let y0 = if float.gt(a.y, b.y) {
+        a.y
+    } else {
+        b.y
+    }
+    let ax1 = a.x + a.w
+    let bx1 = b.x + b.w
+    let x1 = if float.lt(ax1, bx1) {
+        ax1
+    } else {
+        bx1
+    }
+    let ay1 = a.y + a.h
+    let by1 = b.y + b.h
+    let y1 = if float.lt(ay1, by1) {
+        ay1
+    } else {
+        by1
+    }
+    let w = if float.gt(x1, x0) {
+        x1 - x0
+    } else {
+        0.0f32
+    }
+    let h = if float.gt(y1, y0) {
+        y1 - y0
+    } else {
+        0.0f32
+    }
+    Rect(x: x0, y: y0, w: w, h: h)
+}
+
+pub fn color_rgba(r: u8, g: u8, b: u8, a: u8) -> Color noalloc {
+    let ru: u32 = int.widen(r)
+    let gu: u32 = int.widen(g)
+    let bu: u32 = int.widen(b)
+    let au: u32 = int.widen(a)
+    Color(rgba: ru | (gu << 8) | (bu << 16) | (au << 24))
+}
+
+pub fn color_with_alpha(c: Color, a: u8) -> Color noalloc {
+    let au: u32 = int.widen(a)
+    Color(rgba: (c.rgba & 0x00ffffffu32) | (au << 24))
+}
+
+pub fn color_scale_alpha(c: Color, factor: f32) -> Color noalloc {
+    let clamped = if float.lt(factor, 0.0f32) {
+        0.0f32
+    } else if float.gt(factor, 1.0f32) {
+        1.0f32
+    } else {
+        factor
+    }
+    let old_a: u32 = (c.rgba >> 24) & 0xffu32
+    let old_af: f32 = float.from_int(old_a)
+    let scaled_f = float.round(old_af * clamped)
+    let new_a_r: Result[u32, FloatError] = float.to_int(scaled_f)
+    let new_a: u32 = match new_a_r {
+        Ok(v) => v,
+        Error(_) => 0u32,
+    }
+    let capped: u32 = if new_a > 255u32 {
+        255u32
+    } else {
+        new_a
+    }
+    Color(rgba: (c.rgba & 0x00ffffffu32) | (capped << 24))
+}
+
+pub fn default_theme() -> Theme noalloc {
+    Theme(
+        bg: color_rgba(16, 18, 22, 220),
+        panel_bg: color_rgba(24, 28, 34, 235),
+        panel_border: color_rgba(68, 76, 90, 255),
+        widget_bg: color_rgba(40, 46, 56, 255),
+        widget_hover: color_rgba(58, 68, 84, 255),
+        widget_active: color_rgba(78, 128, 200, 255),
+        accent: color_rgba(66, 150, 250, 255),
+        text_primary: color_rgba(238, 242, 248, 255),
+        text_muted: color_rgba(160, 170, 184, 255),
+        danger: color_rgba(220, 68, 68, 255),
+        success: color_rgba(68, 196, 112, 255),
+        padding: 8.0f32,
+        spacing: 6.0f32,
+        border_width: 1.0f32,
+    )
+}
+
+pub fn empty_input() -> InputState {
+    InputState(
+        pointer: math3d.Vec2(x: 0.0f32, y: 0.0f32),
+        pointer_down: false,
+        pointer_pressed: false,
+        pointer_released: false,
+        scroll_delta: math3d.Vec2(x: 0.0f32, y: 0.0f32),
+        key_up: false,
+        key_down: false,
+        key_left: false,
+        key_right: false,
+        key_enter: false,
+        key_escape: false,
+        key_tab: false,
+        key_backspace: false,
+        text_input: list.new(),
+    )
+}
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325u64
+
+const FNV_PRIME: u64 = 0x100000001b3u64
+
+pub fn fnv1a_step(hash: u64, b: u8) -> u64 noalloc {
+    let x = hash ^ int.widen(b)
+    int.wrapping_mul(x, FNV_PRIME)
+}
+
+pub fn hash_bytes_with_seed(seed: u64, data: Bytes) -> u64 noalloc {
+    let mut h = seed
+    let n = list.len(data)
+    let mut i: u64 = 0
+    while i < n {
+        h = fnv1a_step(h, data[i])
+        i = i + 1
+    }
+    if h == 0u64 {
+        1u64
+    } else {
+        h
+    }
+}
+
+pub fn hash_u64_with_seed(seed: u64, v: u64) -> u64 noalloc {
+    let mut h = seed
+    let mut i: u64 = 0
+    while i < 8 {
+        let byte_u64 = (v >> (i * 8)) & 0xffu64
+        let b: u8 = int.truncate(byte_u64)
+        h = fnv1a_step(h, b)
+        i = i + 1
+    }
+    if h == 0u64 {
+        1u64
+    } else {
+        h
+    }
+}
+
+pub fn widget_id(value: u64) -> WidgetId noalloc {
+    WidgetId(value: if value == 0u64 {
+        1u64
+    } else {
+        value
+    })
+}
+
+pub fn current_id_seed(ctx: UiContext) -> u64 noalloc {
+    let n = list.len(ctx.id_stack)
+    if n == 0 {
+        FNV_OFFSET
+    } else {
+        ctx.id_stack[n - 1]
+    }
+}
+
+pub fn id_from_bytes(ctx: UiContext, label: Bytes) -> WidgetId noalloc {
+    let seed = current_id_seed(ctx)
+    WidgetId(value: hash_bytes_with_seed(seed, label))
+}
+
+pub fn id_from_str(ctx: UiContext, label: String) -> WidgetId noalloc {
+    id_from_bytes(ctx, string.as_bytes(label))
+}
+
+pub fn id_from_u64(ctx: UiContext, key: u64) -> WidgetId noalloc {
+    let seed = current_id_seed(ctx)
+    WidgetId(value: hash_u64_with_seed(seed, key))
+}
+
+pub fn push_id_bytes(mut ctx: UiContext, label: Bytes) {
+    let next = id_from_bytes(ctx, label).value
+    list.push(mut ctx.id_stack, next)
+}
+
+pub fn push_id_u64(mut ctx: UiContext, key: u64) {
+    let next = id_from_u64(ctx, key).value
+    list.push(mut ctx.id_stack, next)
+}
+
+pub fn pop_id(mut ctx: UiContext) {
+    let _ = list.pop(mut ctx.id_stack)
+}
+
+fn empty_state_slot() -> WidgetState noalloc {
+    WidgetState(
+        occupied: false,
+        id: 0u64,
+        scroll_y: 0.0f32,
+        value_f32: 0.0f32,
+        flag_bool: false,
+        dragging: false,
+        last_frame: 0u64,
+    )
+}
+
+pub fn new_draw_list(vertex_cap: u64, index_cap: u64, cmd_cap: u64) -> DrawList {
+    DrawList(
+        viewport_w: 0.0f32,
+        viewport_h: 0.0f32,
+        vertices: list.with_capacity(vertex_cap * VERTEX_STRIDE),
+        indices: list.with_capacity(index_cap * INDEX_STRIDE),
+        commands: list.with_capacity(cmd_cap * COMMAND_STRIDE),
+        vertex_count: 0u32,
+        index_count: 0u32,
+        command_count: 0u32,
+        last_texture_id: 0u32,
+        last_pipeline_mode: 0u32,
+        last_clip: rect(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        has_active_cmd: false,
+    )
+}
+
+/// Allocates a UI context with preallocated draw-list, stack, hit-region, and
+/// widget-state table capacities. `state_slots` should be a power of two (rounded
+/// up internally if not) large enough for all persistent widgets across frames.
+pub fn new_context(
+    vertex_cap: u64,
+    index_cap: u64,
+    cmd_cap: u64,
+    hit_cap: u64,
+    state_slots: u64,
+) -> UiContext {
+    let mut table_len: u64 = 16
+    while table_len < state_slots {
+        table_len = table_len * 2
+    }
+    let mut states: List[WidgetState] = list.with_capacity(table_len)
+    list.fill(mut states, table_len, empty_state_slot())
+    UiContext(
+        frame_index: 0u64,
+        viewport: rect(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        theme: default_theme(),
+        input: empty_input(),
+        draw_list: new_draw_list(vertex_cap, index_cap, cmd_cap),
+        clip_stack: list.with_capacity(32),
+        layout_stack: list.with_capacity(32),
+        id_stack: list.with_capacity(32),
+        hit_regions: list.with_capacity(hit_cap),
+        prev_hit_regions: list.with_capacity(hit_cap),
+        states: take states,
+        scratch_text: list.with_capacity(256),
+        hot_id: 0u64,
+        active_id: 0u64,
+        clicked_id: 0u64,
+        prev_top_hit_id: 0u64,
+        prev_clicked_id: 0u64,
+        next_draw_order: 0u32,
+    )
+}
+
+/// Ensures internal buffers have at least the requested capacities before entering
+/// a zero-allocation frame loop.
+pub fn reserve_context(
+    mut ctx: UiContext,
+    vertex_cap: u64,
+    index_cap: u64,
+    cmd_cap: u64,
+    hit_cap: u64,
+) {
+    let v_need = vertex_cap * VERTEX_STRIDE
+    if list.capacity(ctx.draw_list.vertices) < v_need {
+        list.reserve(mut ctx.draw_list.vertices, v_need - list.len(ctx.draw_list.vertices))
+    }
+    let i_need = index_cap * INDEX_STRIDE
+    if list.capacity(ctx.draw_list.indices) < i_need {
+        list.reserve(mut ctx.draw_list.indices, i_need - list.len(ctx.draw_list.indices))
+    }
+    let c_need = cmd_cap * COMMAND_STRIDE
+    if list.capacity(ctx.draw_list.commands) < c_need {
+        list.reserve(mut ctx.draw_list.commands, c_need - list.len(ctx.draw_list.commands))
+    }
+    if list.capacity(ctx.hit_regions) < hit_cap {
+        list.reserve(mut ctx.hit_regions, hit_cap - list.len(ctx.hit_regions))
+    }
+    if list.capacity(ctx.prev_hit_regions) < hit_cap {
+        list.reserve(mut ctx.prev_hit_regions, hit_cap - list.len(ctx.prev_hit_regions))
+    }
+}
+
+/// Begins a new immediate-mode frame. Resets draw-list byte lengths without freeing
+/// backing storage, rotates hit regions, and pushes the viewport scissor rect.
+pub fn begin_frame(mut ctx: UiContext, viewport_w: f32, viewport_h: f32, input: InputState) {
+    ctx.frame_index = ctx.frame_index + 1u64
+    ctx.viewport = rect(0.0f32, 0.0f32, viewport_w, viewport_h)
+    // Copy input scalars and text bytes without reallocating input.text_input.
+    ctx.input.pointer = input.pointer
+    ctx.input.pointer_down = input.pointer_down
+    ctx.input.pointer_pressed = input.pointer_pressed
+    ctx.input.pointer_released = input.pointer_released
+    ctx.input.scroll_delta = input.scroll_delta
+    ctx.input.key_up = input.key_up
+    ctx.input.key_down = input.key_down
+    ctx.input.key_left = input.key_left
+    ctx.input.key_right = input.key_right
+    ctx.input.key_enter = input.key_enter
+    ctx.input.key_escape = input.key_escape
+    ctx.input.key_tab = input.key_tab
+    ctx.input.key_backspace = input.key_backspace
+    list.clear(mut ctx.input.text_input)
+    let tin_len = list.len(input.text_input)
+    let mut ti: u64 = 0
+    while ti < tin_len {
+        if list.len(ctx.input.text_input) < list.capacity(ctx.input.text_input) {
+            list.push(mut ctx.input.text_input, input.text_input[ti])
+        }
+        ti = ti + 1
+    }
+    // Rotate hit regions into prev_hit_regions without allocating.
+    list.clear(mut ctx.prev_hit_regions)
+    let hn = list.len(ctx.hit_regions)
+    let mut hi: u64 = 0
+    while hi < hn {
+        list.push(mut ctx.prev_hit_regions, ctx.hit_regions[hi])
+        hi = hi + 1
+    }
+    list.clear(mut ctx.hit_regions)
+    // Precompute topmost hit from previous frame for immediate-mode button overlap resolution.
+    ctx.prev_top_hit_id = find_top_hit(ctx.prev_hit_regions, ctx.input.pointer)
+    ctx.prev_clicked_id = if ctx.input.pointer_pressed {
+        ctx.prev_top_hit_id
+    } else {
+        0u64
+    }
+    ctx.draw_list.viewport_w = viewport_w
+    ctx.draw_list.viewport_h = viewport_h
+    list.clear(mut ctx.draw_list.vertices)
+    list.clear(mut ctx.draw_list.indices)
+    list.clear(mut ctx.draw_list.commands)
+    ctx.draw_list.vertex_count = 0u32
+    ctx.draw_list.index_count = 0u32
+    ctx.draw_list.command_count = 0u32
+    ctx.draw_list.has_active_cmd = false
+    list.clear(mut ctx.clip_stack)
+    list.push(mut ctx.clip_stack, ctx.viewport)
+    list.clear(mut ctx.layout_stack)
+    list.clear(mut ctx.id_stack)
+    ctx.hot_id = 0u64
+    ctx.clicked_id = 0u64
+    ctx.next_draw_order = 0u32
+}
+
+/// Ends the current frame and resolves exact topmost hit & click in draw order.
+pub fn end_frame(mut ctx: UiContext) {
+    let top = find_top_hit(ctx.hit_regions, ctx.input.pointer)
+    ctx.hot_id = top
+    if ctx.input.pointer_pressed {
+        ctx.active_id = top
+        ctx.clicked_id = top
+    } else if ctx.input.pointer_released {
+        if ctx.active_id != 0u64 && ctx.active_id == top {
+            ctx.clicked_id = top
+        }
+        ctx.active_id = 0u64
+    } else if !ctx.input.pointer_down {
+        ctx.active_id = 0u64
+    }
+}
+
+/// Scans `regions` in reverse draw order (topmost first) and returns the first
+/// region containing `point`, or `0` if none matches.
+pub fn find_top_hit(regions: List[HitRegion], point: math3d.Vec2) -> u64 noalloc {
+    let n = list.len(regions)
+    let mut i = n
+    while i > 0 {
+        i = i - 1
+        let r = regions[i]
+        if rect_contains(r.rect, point) {
+            return r.id.value
+        }
+    }
+    0u64
+}
+
+/// Returns the topmost interactive widget covering `point` in the current frame's
+/// draw order (clipped to each widget's scissor rectangle).
+pub fn hit_test(ctx: UiContext, point: math3d.Vec2) -> Option[WidgetId] noalloc {
+    let id = find_top_hit(ctx.hit_regions, point)
+    if id == 0u64 {
+        None
+    } else {
+        Some(WidgetId(value: id))
+    }
+}
+
+/// Returns the topmost widget clicked in the current frame after `end_frame`.
+pub fn clicked_widget(ctx: UiContext) -> Option[WidgetId] noalloc {
+    if ctx.clicked_id == 0u64 {
+        None
+    } else {
+        Some(WidgetId(value: ctx.clicked_id))
+    }
+}
+
+/// Returns the active scissor rectangle on top of the clip stack.
+pub fn current_clip(ctx: UiContext) -> Rect noalloc {
+    let n = list.len(ctx.clip_stack)
+    if n == 0 {
+        ctx.viewport
+    } else {
+        ctx.clip_stack[n - 1]
+    }
+}
+
+/// Records an interactive hit region clipped against the active scissor rectangle.
+pub fn register_hit_region(mut ctx: UiContext, id: WidgetId, bounds: Rect) -> Rect {
+    let clipped = rect_intersect(bounds, current_clip(ctx))
+    if !rect_is_empty(clipped) {
+        let ord = ctx.next_draw_order
+        ctx.next_draw_order = ord + 1u32
+        list.push(mut ctx.hit_regions, HitRegion(id: id, rect: clipped, order: ord))
+    }
+    clipped
+}
+
+/// Looks up or creates a persistent `WidgetState` slot by `WidgetId` without
+/// allocating. Returns the slot index in `ctx.states`, or `None` if the table is full.
+pub fn state_slot_index(mut ctx: UiContext, id: WidgetId) -> Option[u64] noalloc {
+    let cap = list.len(ctx.states)
+    if cap == 0 {
+        return None
+    }
+    let mask = cap - 1
+    let start = id.value & mask
+    let mut step: u64 = 0
+    while step < cap {
+        let idx = (start + step) & mask
+        let slot = ctx.states[idx]
+        if !slot.occupied {
+            let fresh = WidgetState(
+                occupied: true,
+                id: id.value,
+                scroll_y: 0.0f32,
+                value_f32: 0.0f32,
+                flag_bool: false,
+                dragging: false,
+                last_frame: ctx.frame_index,
+            )
+            let _ = list.set(mut ctx.states, idx, fresh)
+            return Some(idx)
+        }
+        if slot.id == id.value {
+            let mut updated = slot
+            updated.last_frame = ctx.frame_index
+            let _ = list.set(mut ctx.states, idx, updated)
+            return Some(idx)
+        }
+        step = step + 1
+    }
+    None
+}
+
+/// Reads an existing `WidgetState` by `WidgetId` without creating a slot.
+pub fn find_state(ctx: UiContext, id: WidgetId) -> Option[WidgetState] noalloc {
+    let cap = list.len(ctx.states)
+    if cap == 0 {
+        return None
+    }
+    let mask = cap - 1
+    let start = id.value & mask
+    let mut step: u64 = 0
+    while step < cap {
+        let idx = (start + step) & mask
+        let slot = ctx.states[idx]
+        if !slot.occupied {
+            return None
+        }
+        if slot.id == id.value {
+            return Some(slot)
+        }
+        step = step + 1
+    }
+    None
+}

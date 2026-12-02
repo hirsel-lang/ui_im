@@ -1,0 +1,54 @@
+name: Package laws
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: cache-hirsel
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/hirsel
+          key: hirsel-${{ matrix.target }}-${{ hashFiles('HIRSEL-PIN') }}
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+      - if: steps.cache-hirsel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/hirsel
+          key: hirsel-${{ matrix.target }}-${{ hashFiles('HIRSEL-PIN') }}
+      - name: Check the format, the package and its authority
+        run: |
+          hirsel fmt --check .
+          hirsel check . --locked
+          hirsel check . --frozen
+          hirsel audit . --frozen
+      - name: Run the package laws on LLVM
+        run: hirsel test . --locked --rerun --backend llvm --test-timeout 300 -j 2
+      - name: Run the package laws on Cranelift
+        run: hirsel test . --locked --rerun --backend cranelift --test-timeout 300 -j 2
