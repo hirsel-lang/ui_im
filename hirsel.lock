@@ -4,8 +4,8 @@ version = 2
 [[package]]
 id = "hirsel.ai/math3d@1"
 version = "1.0.0"
-root = "sha256:d43d319113f93924b1dea9b8eede6f45c82c7d839e5b1454c7469b2d54d593d1"
-source = "git:https://github.com/hirsel-lang/math3d#3f059e6e01061cc726992f9609763afcb9698d21"
+root = "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf"
+source = "git:https://github.com/hirsel-lang/math3d#fa6f71e9dc3c883495fc387c3946d68236fed9e3"
 edges = ["std@1"]
 
 [[package]]
