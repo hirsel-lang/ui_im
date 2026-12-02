@@ -1,5 +1,6 @@
 name: Package laws
 on:
+  pull_request:
   schedule:
     - cron: '41 5 * * *'
   push:
@@ -15,6 +16,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  released-toolchain:
+    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+
   laws:
     strategy:
       fail-fast: false
