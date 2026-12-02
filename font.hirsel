@@ -318,7 +318,7 @@ pub fn draw_sdf_bytes(
 /// Each `u64` packs 8 rows (row 0 in bits 0..7, row 7 in bits 56..63); within each row
 /// bit 0 is the leftmost pixel and bit 7 is the rightmost pixel.
 /// Derived from public-domain 8x8 font8x8_basic (Daniel Hepper, Public Domain).
-const FONT8X8_ASCII: Inline[u64, 95] =[
+const FONT8X8_ASCII: Inline[u64, 95] = [
     0x0000000000000000u64, // 0x20 ' '
     0x00180018183c3c18u64, // 0x21 '!'
     0x0000000000246666u64, // 0x22 '"'

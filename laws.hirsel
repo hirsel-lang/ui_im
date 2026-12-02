@@ -71,8 +71,8 @@ pub fn geometry_quads_clipped_inside_scissor() -> Result[(), String] {
             let qy = rand_f32(mut rng, -100.0f32, 800.0f32)
             let qw = rand_f32(mut rng, 1.0f32, 400.0f32)
             let qh = rand_f32(mut rng, 1.0f32, 300.0f32)
-            draw.rect_filled(mut ctx, ui_im.rect(qx, qy, qw, qh), ui_im.color_rgba(80, 160, 240,
-                255))
+            draw.rect_filled(mut ctx, ui_im.rect(qx, qy, qw, qh),
+                ui_im.color_rgba(80, 160, 240, 255))
             q = q + 1
         }
         layout.pop_clip(mut ctx)

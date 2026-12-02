@@ -5,7 +5,7 @@ version = 2
 id = "hirsel.ai/math3d@1"
 version = "1.0.0"
 root = "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf"
-source = "git:https://github.com/hirsel-lang/math3d#fa6f71e9dc3c883495fc387c3946d68236fed9e3"
+source = "git:https://github.com/hirsel-lang/math3d#338796855386de171d8171492604487a87ce2f25"
 edges = ["std@1"]
 
 [[package]]

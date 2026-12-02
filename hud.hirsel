@@ -436,9 +436,9 @@ fn wrap_angle_pi(a: f32) -> f32 noalloc {
     x
 }
 
-const CARDINAL_CHAR0: Inline[u8, 8] =[b'N', b'N', b'E', b'S', b'S', b'S', b'W', b'N']
+const CARDINAL_CHAR0: Inline[u8, 8] = [b'N', b'N', b'E', b'S', b'S', b'S', b'W', b'N']
 
-const CARDINAL_CHAR1: Inline[u8, 8] =[0u8, b'E', 0u8, b'E', 0u8, b'W', 0u8, b'W']
+const CARDINAL_CHAR1: Inline[u8, 8] = [0u8, b'E', 0u8, b'E', 0u8, b'W', 0u8, b'W']
 
 /// Renders a clipped horizontal compass bar centered on `heading_rad` (0 = North,
 /// increasing clockwise) spanning `fov_rad` across `bar_rect.w`, plus caller markers.
