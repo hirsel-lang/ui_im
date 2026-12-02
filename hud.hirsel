@@ -216,90 +216,38 @@ pub fn scoreboard_before(
 ) -> bool noalloc {
     let ai: u64 = int.widen(a)
     let bi: u64 = int.widen(b)
-    let cmp: i32 = match sort_key {
-        ByScore => {
-            if entries[ai].score < entries[bi].score {
-                -1i32
-            } else if entries[ai].score > entries[bi].score {
-                1i32
-            } else {
-                0i32
-            }
-        },
-        ByEliminations => {
-            if entries[ai].eliminations < entries[bi].eliminations {
-                -1i32
-            } else if entries[ai].eliminations > entries[bi].eliminations {
-                1i32
-            } else {
-                0i32
-            }
-        },
-        ByDeaths => {
-            if entries[ai].deaths < entries[bi].deaths {
-                -1i32
-            } else if entries[ai].deaths > entries[bi].deaths {
-                1i32
-            } else {
-                0i32
-            }
-        },
-        ByPing => {
-            if entries[ai].ping_ms < entries[bi].ping_ms {
-                -1i32
-            } else if entries[ai].ping_ms > entries[bi].ping_ms {
-                1i32
-            } else {
-                0i32
-            }
-        },
-        ById => {
-            if entries[ai].id < entries[bi].id {
-                -1i32
-            } else if entries[ai].id > entries[bi].id {
-                1i32
-            } else {
-                0i32
-            }
-        },
-    }
-    if cmp != 0i32 {
-        if ascending {
-            cmp < 0i32
-        } else {
-            cmp > 0i32
-        }
+    scoreboard_order(entries[ai], entries[bi], sort_key, ascending) == Less
+}
+
+fn compare_number[T: integer](a: T, b: T) -> Order noalloc {
+    if a < b {
+        Less
+    } else if b < a {
+        Greater
     } else {
-        entries[ai].id < entries[bi].id
+        Equal
     }
 }
 
-fn sift_down(
-    entries: List[ScoreboardRow],
-    mut order: List[u32],
-    start: u64,
-    end: u64,
-    sort_key: ScoreSortKey,
-    ascending: bool,
-) noalloc {
-    let mut root = start
-    while root * 2 + 1 < end {
-        let left = root * 2 + 1
-        let right = left + 1
-        let mut largest = root
-        // Max-heap: parent should be >= children in sort order (i.e. child comes before parent is false).
-        if scoreboard_before(entries, order[largest], order[left], sort_key, ascending) {
-            largest = left
+fn scoreboard_order(a: ScoreboardRow, b: ScoreboardRow, sort_key: ScoreSortKey, ascending: bool) ->
+    Order noalloc {
+    let cmp = match sort_key {
+        ByScore => compare_number(a.score, b.score),
+        ByEliminations => compare_number(a.eliminations, b.eliminations),
+        ByDeaths => compare_number(a.deaths, b.deaths),
+        ByPing => compare_number(a.ping_ms, b.ping_ms),
+        ById => compare_number(a.id, b.id),
+    }
+    if cmp == Equal {
+        compare_number(a.id, b.id)
+    } else if ascending {
+        cmp
+    } else {
+        match cmp {
+            Less => Greater,
+            Greater => Less,
+            Equal => Equal,
         }
-        if right < end && scoreboard_before(entries, order[largest], order[right], sort_key,
-            ascending) {
-            largest = right
-        }
-        if largest == root {
-            return
-        }
-        list.swap(mut order, root, largest)
-        root = largest
     }
 }
 
@@ -312,26 +260,17 @@ pub fn sort_scoreboard_indices(
 ) {
     let n = list.len(entries)
     list.clear(mut scratch_order)
-    let mut i: u64 = 0
-    while i < n {
-        let idx: u32 = int.truncate(i)
-        list.push(mut scratch_order, idx)
-        i = i + 1
+    for i in 0u64 .. n {
+        list.push(mut scratch_order, (int.truncate(i) : u32))
     }
-    if n < 2 {
-        return
-    }
-    let mut start = n / 2
-    while start > 0 {
-        start = start - 1
-        sift_down(entries, mut scratch_order, start, n, sort_key, ascending)
-    }
-    let mut end = n
-    while end > 1 {
-        end = end - 1
-        list.swap(mut scratch_order, 0, end)
-        sift_down(entries, mut scratch_order, 0, end, sort_key, ascending)
-    }
+    list.heap_sort_by_index(mut scratch_order, 0, n, scoped fn(order: List[u32], i: u64, j: u64) ->
+        Order {
+        let a: u64 = int.widen(order[i])
+        let b: u64 = int.widen(order[j])
+        scoreboard_order(entries[a], entries[b], sort_key, ascending)
+    }, fn(mut order: List[u32], i: u64, j: u64) {
+        list.swap(mut order, i, j)
+    })
 }
 
 /// Renders a sortable, virtualized scoreboard for any caller-supplied number of rows.
