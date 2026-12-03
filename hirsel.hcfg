@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/ui_im",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.4.4",
     description: Some(
         "Zero-allocation immediate-mode UI, HUD, menu, and signed-distance text draw-list builder."),
@@ -19,10 +19,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/math3d",
                 major: 1,
-                root: "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf",
+                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/math3d",
-                    rev: "338796855386de171d8171492604487a87ce2f25",
+                    rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de",
                     reference: Some("refs/heads/main"),
                     dir: None,
                 ),

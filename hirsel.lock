@@ -1,20 +1,24 @@
-# hirsel.lock: written by hirsel; do not edit.
-version = 2
-
-[[package]]
-id = "hirsel.ai/math3d@1"
-version = "1.0.0"
-root = "sha256:ce0b1fa72f5ac4ca8fe4d39c47cb15dc090b562eb2d14783adcd2dee587d23bf"
-source = "git:https://github.com/hirsel-lang/math3d#338796855386de171d8171492604487a87ce2f25"
-edges = ["std@1"]
-
-[[package]]
-id = "hirsel.ai/ui_im@1"
-version = "1.0.0"
-source = "member:."
-edges = ["hirsel.ai/math3d@1", "std@1"]
-
-[[package]]
-id = "std@1"
-source = "toolchain"
-edges = []
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/math3d@1", LockRow(
+            kind: Published(
+                version: "1.1.0",
+                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
+                source: Git(url: "https://github.com/hirsel-lang/math3d", rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/ui_im@1", LockRow(
+            kind: Member(
+                version: "1.0.1",
+                dir: ".",
+            ),
+            edges: ["hirsel.ai/math3d@1", "std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)
