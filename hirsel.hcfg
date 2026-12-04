@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/ui_im",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.4.4",
     description: Some(
         "Zero-allocation immediate-mode UI, HUD, menu, and signed-distance text draw-list builder."),
