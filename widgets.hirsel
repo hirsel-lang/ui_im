@@ -61,7 +61,7 @@ fn widget_is_hovered(ctx: ui_im.UiContext, id: ui_im.WidgetId, clipped: ui_im.Re
     }
 }
 
-fn widget_is_clicked(ctx: ui_im.UiContext, id: ui_im.WidgetId, clipped: ui_im.Rect) ->
+fn widget_is_pressed(ctx: ui_im.UiContext, id: ui_im.WidgetId, clipped: ui_im.Rect) ->
     bool noalloc {
     if !ctx.input.pointer_pressed {
         return false
@@ -73,6 +73,17 @@ fn widget_is_clicked(ctx: ui_im.UiContext, id: ui_im.WidgetId, clipped: ui_im.Re
         ctx.prev_top_hit_id == id.value
     } else {
         true
+    }
+}
+
+fn widget_activated(ctx: ui_im.UiContext, id: ui_im.WidgetId, clipped: ui_im.Rect) -> bool noalloc {
+    id.value != 0u64 && ctx.prev_clicked_id == id.value && !ui_im.rect_is_empty(clipped)
+}
+
+fn draw_focus(mut ctx: ui_im.UiContext, id: ui_im.WidgetId, r: ui_im.Rect) {
+    if ctx.focus_id == id.value && id.value != 0u64 {
+        let accent = ctx.theme.accent
+        draw.rect_stroke(mut ctx, r, 2.0f32, accent)
     }
 }
 
@@ -129,7 +140,7 @@ pub fn end_panel(mut ctx: ui_im.UiContext) {
     layout.pop_clip(mut ctx)
 }
 
-/// Immediate-mode button with explicit `id` and `label` bytes. Returns `true` when clicked.
+/// Immediate-mode button with explicit `id` and `label` bytes. Returns the activation resolved by the previous frame.
 pub fn button_id_bytes(
     mut ctx: ui_im.UiContext,
     id: ui_im.WidgetId,
@@ -138,10 +149,11 @@ pub fn button_id_bytes(
     text_scale: f32,
 ) -> bool {
     let theme = ctx.theme
-    let clipped = ui_im.register_hit_region(mut ctx, id, r)
+    let clipped = ui_im.register_focus_control(mut ctx, id, r, true)
     let hovered = widget_is_hovered(ctx, id, clipped)
-    let clicked = widget_is_clicked(ctx, id, clipped)
-    let bg = if clicked || (hovered && ctx.input.pointer_down) {
+    let clicked = widget_activated(ctx, id, clipped)
+    let bg = if clicked || (hovered && ctx.input.pointer_down && (ctx.active_id == id.value ||
+        ctx.input.pointer_pressed)) {
         theme.widget_active
     } else if hovered {
         theme.widget_hover
@@ -154,6 +166,7 @@ pub fn button_id_bytes(
     let tx = r.x + (r.w - measured.x) * 0.5f32
     let ty = r.y + (r.h - measured.y) * 0.5f32
     font.draw_bitmap_bytes(mut ctx, text, tx, ty, text_scale, theme.text_primary)
+    draw_focus(mut ctx, id, r)
     clicked
 }
 
@@ -179,9 +192,9 @@ pub fn toggle_id_bytes(
     text_scale: f32,
 ) -> (bool, bool) {
     let theme = ctx.theme
-    let clipped = ui_im.register_hit_region(mut ctx, id, r)
+    let clipped = ui_im.register_focus_control(mut ctx, id, r, true)
     let hovered = widget_is_hovered(ctx, id, clipped)
-    let clicked = widget_is_clicked(ctx, id, clipped)
+    let clicked = widget_activated(ctx, id, clipped)
     let mut val = initial_value
     match ui_im.state_slot_index(mut ctx, id) {
         Some(idx) => {
@@ -223,6 +236,7 @@ pub fn toggle_id_bytes(
     let text_x = box_r.x + box_r.w + 8.0f32
     let text_r = ui_im.rect(text_x, r.y, r.x + r.w - text_x, r.h)
     label_bytes(mut ctx, text_r, text, text_scale, theme.text_primary)
+    draw_focus(mut ctx, id, r)
     (val, clicked)
 }
 
@@ -236,9 +250,9 @@ pub fn toggle_value_bytes(
     text_scale: f32,
 ) -> (bool, bool) {
     let theme = ctx.theme
-    let clipped = ui_im.register_hit_region(mut ctx, id, r)
+    let clipped = ui_im.register_focus_control(mut ctx, id, r, true)
     let hovered = widget_is_hovered(ctx, id, clipped)
-    let clicked = widget_is_clicked(ctx, id, clipped)
+    let clicked = widget_activated(ctx, id, clipped)
     let val = if clicked {
         !current_value
     } else {
@@ -275,6 +289,7 @@ pub fn toggle_value_bytes(
         text_scale,
         theme.text_primary,
     )
+    draw_focus(mut ctx, id, r)
     (val, clicked)
 }
 
@@ -292,18 +307,19 @@ pub fn slider_id_bytes(
     text_scale: f32,
 ) -> (f32, bool) {
     let theme = ctx.theme
-    let clipped = ui_im.register_hit_region(mut ctx, id, r)
+    let clipped = ui_im.register_focus_control(mut ctx, id, r, false)
     let hovered = widget_is_hovered(ctx, id, clipped)
-    let clicked = widget_is_clicked(ctx, id, clipped)
+    let pressed = widget_is_pressed(ctx, id, clipped) && !ctx.input.key_escape
     let mut dragging = false
     let mut val = draw.clamp_f32(current_value, min_val, max_val)
     let mut changed = false
-    match ui_im.state_slot_index(mut ctx, id) {
+    let slot = ui_im.state_slot_index(mut ctx, id)
+    match slot {
         Some(idx) => {
             let mut st = ctx.states[idx]
-            if clicked {
+            if pressed {
                 st.dragging = true
-            } else if !ctx.input.pointer_down {
+            } else if !ctx.input.pointer_down || ctx.input.key_escape {
                 st.dragging = false
             }
             dragging = st.dragging
@@ -315,10 +331,25 @@ pub fn slider_id_bytes(
                 }
                 val = next_v
             }
-            st.value_f32 = val
             let _ = list.set(mut ctx.states, idx, st)
         },
         None => {},
+    }
+    if !dragging && ctx.focus_id == id.value && !ui_im.rect_is_empty(clipped) &&
+        !ctx.input.key_escape && ctx.input.key_left != ctx.input.key_right && float.gt(max_val,
+        min_val) {
+        let step = (max_val - min_val) * 0.01f32
+        let delta = if ctx.input.key_left {
+            -step
+        } else {
+            step
+        }
+        let next = draw.clamp_f32(val + delta, min_val, max_val)
+        changed = !float.eq(next, val)
+        val = next
+    }
+    if let Some(idx) = slot {
+        ctx.states[idx].value_f32 = val
     }
     let frac = if float.gt(max_val, min_val) {
         draw.clamp_f32((val - min_val) / (max_val - min_val), 0.0f32, 1.0f32)
@@ -342,5 +373,6 @@ pub fn slider_id_bytes(
         text_scale,
         theme.text_primary,
     )
+    draw_focus(mut ctx, id, r)
     (val, changed)
 }

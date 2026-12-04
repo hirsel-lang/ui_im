@@ -149,6 +149,11 @@ pub type DrawList {
     has_active_cmd: bool
 }
 
+pub type FocusControl {
+    id: WidgetId,
+    enter_activates: bool,
+}
+
 /// Preallocated immediate-mode UI context reused across frames.
 pub type UiContext {
     frame_index: u64,
@@ -161,6 +166,10 @@ pub type UiContext {
     id_stack: List[u64],
     hit_regions: List[HitRegion],
     prev_hit_regions: List[HitRegion],
+    focus_controls: List[FocusControl],
+    focus_id: u64,
+    shift_tab: bool,
+    tab_advanced: bool,
     states: List[WidgetState],
     scratch_text: Bytes,
     hot_id: u64,
@@ -454,6 +463,10 @@ pub fn new_context(
         id_stack: list.with_capacity(32),
         hit_regions: list.with_capacity(hit_cap),
         prev_hit_regions: list.with_capacity(hit_cap),
+        focus_controls: list.with_capacity(hit_cap),
+        focus_id: 0u64,
+        shift_tab: false,
+        tab_advanced: false,
         states: take states,
         scratch_text: list.with_capacity(256),
         hot_id: 0u64,
@@ -492,11 +505,57 @@ pub fn reserve_context(
     if list.capacity(ctx.prev_hit_regions) < hit_cap {
         list.reserve(mut ctx.prev_hit_regions, hit_cap - list.len(ctx.prev_hit_regions))
     }
+    if list.capacity(ctx.focus_controls) < hit_cap {
+        list.reserve(mut ctx.focus_controls, hit_cap - list.len(ctx.focus_controls))
+    }
 }
 
-/// Begins a new immediate-mode frame. Resets draw-list byte lengths without freeing
-/// backing storage, rotates hit regions, and pushes the viewport scissor rect.
+fn focus_index(controls: List[FocusControl], id: u64) -> Option[u64] noalloc {
+    for i in 0u64 .. list.len(controls) {
+        if controls[i].id.value == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn next_focus(controls: List[FocusControl], current: u64, backwards: bool) -> u64 noalloc {
+    let count = list.len(controls)
+    if count == 0 {
+        return 0u64
+    }
+    let next = match focus_index(controls, current) {
+        Some(i) => if backwards {
+            (i + count - 1) % count
+        } else {
+            (i + 1) % count
+        },
+        None => if backwards {
+            count - 1
+        } else {
+            0u64
+        },
+    }
+    controls[next].id.value
+}
+
+/// Begins a new immediate-mode frame without a Shift modifier.
 pub fn begin_frame(mut ctx: UiContext, viewport_w: f32, viewport_h: f32, input: InputState) {
+    begin_frame_with_shift(mut ctx, viewport_w, viewport_h, input, false)
+}
+
+/// Begins a frame with the native Shift state associated with the Tab edge.
+/// Resolves traversal against the last completed layout and rebuilds the
+/// current frame's control order during drawing.
+pub fn begin_frame_with_shift(mut ctx: UiContext, viewport_w: f32, viewport_h: f32,
+    input: InputState, shift: bool) {
+    ctx.prev_clicked_id = ctx.clicked_id
+    ctx.shift_tab = shift
+    ctx.tab_advanced = input.key_tab && !input.key_escape && list.len(ctx.focus_controls) > 0
+    if ctx.tab_advanced {
+        ctx.focus_id = next_focus(ctx.focus_controls, ctx.focus_id, shift)
+    }
+    list.clear(mut ctx.focus_controls)
     ctx.frame_index = ctx.frame_index + 1u64
     ctx.viewport = rect(0.0f32, 0.0f32, viewport_w, viewport_h)
     // Copy input scalars and text bytes without reallocating input.text_input.
@@ -533,11 +592,6 @@ pub fn begin_frame(mut ctx: UiContext, viewport_w: f32, viewport_h: f32, input: 
     list.clear(mut ctx.hit_regions)
     // Precompute topmost hit from previous frame for immediate-mode button overlap resolution.
     ctx.prev_top_hit_id = find_top_hit(ctx.prev_hit_regions, ctx.input.pointer)
-    ctx.prev_clicked_id = if ctx.input.pointer_pressed {
-        ctx.prev_top_hit_id
-    } else {
-        0u64
-    }
     ctx.draw_list.viewport_w = viewport_w
     ctx.draw_list.viewport_h = viewport_h
     list.clear(mut ctx.draw_list.vertices)
@@ -556,21 +610,68 @@ pub fn begin_frame(mut ctx: UiContext, viewport_w: f32, viewport_h: f32, input: 
     ctx.next_draw_order = 0u32
 }
 
-/// Ends the current frame and resolves exact topmost hit & click in draw order.
+/// Resolves pointer activation against this frame's final draw order.
+/// Widget return values consume the completed activation on the next frame.
 pub fn end_frame(mut ctx: UiContext) {
     let top = find_top_hit(ctx.hit_regions, ctx.input.pointer)
     ctx.hot_id = top
-    if ctx.input.pointer_pressed {
-        ctx.active_id = top
-        ctx.clicked_id = top
-    } else if ctx.input.pointer_released {
-        if ctx.active_id != 0u64 && ctx.active_id == top {
-            ctx.clicked_id = top
+    if ctx.input.key_escape {
+        ctx.active_id = 0u64
+    } else {
+        if ctx.input.pointer_pressed {
+            ctx.active_id = top
+            if focus_index(ctx.focus_controls, top) != None {
+                ctx.focus_id = top
+            }
         }
-        ctx.active_id = 0u64
-    } else if !ctx.input.pointer_down {
-        ctx.active_id = 0u64
+        if ctx.input.pointer_released {
+            if ctx.active_id != 0u64 && ctx.active_id == top {
+                ctx.clicked_id = top
+            }
+            ctx.active_id = 0u64
+        } else if !ctx.input.pointer_down {
+            ctx.active_id = 0u64
+        } else if ctx.active_id != 0u64 {
+            let mut found = false
+            for row in ctx.hit_regions {
+                if row.id.value == ctx.active_id {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                ctx.active_id = 0u64
+            }
+        }
     }
+    let focused = focus_index(ctx.focus_controls, ctx.focus_id)
+    if let Some(i) = focused {
+        if ctx.input.key_enter && !ctx.input.key_escape && !ctx.input.pointer_pressed &&
+            ctx.clicked_id == 0u64 && ctx.focus_controls[i].enter_activates {
+            ctx.clicked_id = ctx.focus_id
+        }
+    } else if ctx.focus_id != 0u64 || (ctx.input.key_tab && !ctx.input.key_escape &&
+        !ctx.tab_advanced) {
+        ctx.focus_id = next_focus(ctx.focus_controls, 0u64, ctx.shift_tab)
+    }
+}
+
+/// Returns the keyboard focus owner after the frame is complete.
+pub fn focused_widget(ctx: UiContext) -> Option[WidgetId] noalloc {
+    if ctx.focus_id == 0u64 {
+        None
+    } else {
+        Some(WidgetId(value: ctx.focus_id))
+    }
+}
+
+pkg fn register_focus_control(mut ctx: UiContext, id: WidgetId, bounds: Rect,
+    enter_activates: bool) -> Rect {
+    let clipped = register_hit_region(mut ctx, id, bounds)
+    if !rect_is_empty(clipped) {
+        list.push(mut ctx.focus_controls, FocusControl(id, enter_activates))
+    }
+    clipped
 }
 
 /// Scans `regions` in reverse draw order (topmost first) and returns the first
@@ -599,7 +700,7 @@ pub fn hit_test(ctx: UiContext, point: math3d.Vec2) -> Option[WidgetId] noalloc 
     }
 }
 
-/// Returns the topmost widget clicked in the current frame after `end_frame`.
+/// Returns the pointer or keyboard activation resolved by `end_frame`.
 pub fn clicked_widget(ctx: UiContext) -> Option[WidgetId] noalloc {
     if ctx.clicked_id == 0u64 {
         None

@@ -113,3 +113,18 @@ samples exactly one bitmap texel. SDF and other textures keep their own samplers
 ## Zero-Allocation Per Frame
 
 Preallocate `UiContext` via `ui_im.new_context(...)` (or `ui_im.reserve_context(...)`), preallocate caller scratch buffers (`scratch_order: List[u32]` for `hud.scoreboard`, `packed_out: Bytes` for `draw.pack_draw_list`), and pass borrowed `Bytes` slices for labels. After one warm-up frame, full HUD and scoreboard frames run under `bound bytes 0`.
+
+## Native widget input
+
+Pass key-down edges for Tab and Enter. Call `begin_frame_with_shift` with Shift
+sampled at the Tab edge for reverse traversal. Buttons, toggles, and sliders
+participate in clipped draw order. Tab wraps, and focus moves to the first
+remaining control if the focused control disappears. Enter activates buttons
+and toggles. Left and Right change a focused slider by one percent of its range.
+
+A pointer release activates the widget that owned the press if it is still
+topmost at the release point. Releasing outside it, losing the pressed control,
+or pressing Escape cancels the action. Read `clicked_widget` after
+`end_frame` for the activation from that frame. Button and toggle return
+values deliver the completed activation on the next frame, after all overlap
+and clipping are known. Supply stable, distinct widget IDs across frames.

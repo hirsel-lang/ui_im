@@ -164,40 +164,30 @@ pub fn hit_testing_single_and_overlapping_draw_order() -> Result[(), String] {
         Some(_) => return Error("outside click unexpectedly hit a button"),
         None => {},
     }
-    // Frame 2: click inside A+B+C overlap — only C must report clicked!
-    let mut click_c = ui_im.empty_input()
-    click_c.pointer = math3d.Vec2(x: 95.0f32, y: 50.0f32)
-    click_c.pointer_down = true
-    click_c.pointer_pressed = true
-    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, click_c)
-    let ca = widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32)
-    let cb = widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32)
-    let cc = widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32)
+    let mut press = ui_im.empty_input()
+    press.pointer = math3d.Vec2(x: 95.0f32, y: 50.0f32)
+    press.pointer_down = true
+    press.pointer_pressed = true
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, press)
+    assert(!widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32))
+    assert(!widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32))
+    assert(!widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32))
     ui_im.end_frame(mut ctx)
-    if ca || cb || !cc {
-        return Error("overlapping click must trigger only topmost button C")
-    }
-    match ui_im.clicked_widget(ctx) {
-        Some(w) => {
-            if w.value != id_c.value {
-                return Error("clicked_widget did not match topmost button C")
-            }
-        },
-        None => return Error("clicked_widget was None on click"),
-    }
-    // Frame 3: click inside A-only region — only A must report clicked!
-    let mut click_a = ui_im.empty_input()
-    click_a.pointer = math3d.Vec2(x: 25.0f32, y: 20.0f32)
-    click_a.pointer_down = true
-    click_a.pointer_pressed = true
-    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, click_a)
-    let ca2 = widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32)
-    let cb2 = widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32)
-    let cc2 = widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32)
+    assert(ctx.active_id == id_c.value && ctx.clicked_id == 0u64)
+    let mut release = ui_im.empty_input()
+    release.pointer = press.pointer
+    release.pointer_released = true
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, release)
+    assert(!widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32))
+    assert(!widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32))
+    assert(!widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32))
     ui_im.end_frame(mut ctx)
-    if !ca2 || cb2 || cc2 {
-        return Error("A-only click must trigger only button A")
-    }
+    assert(ctx.clicked_id == id_c.value && ctx.active_id == 0u64)
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, ui_im.empty_input())
+    assert(!widgets.button_id_bytes(mut ctx, id_a, ra, lbl_a, 1.0f32))
+    assert(!widgets.button_id_bytes(mut ctx, id_b, rb, lbl_b, 1.0f32))
+    assert(widgets.button_id_bytes(mut ctx, id_c, rc, lbl_c, 1.0f32))
+    ui_im.end_frame(mut ctx)
     Ok(())
 }
 
@@ -966,5 +956,102 @@ fn bitmap_sampler_preserves_glyph_texels_at_native_and_double_scale() -> Result[
             }
         }
     }
+    Ok(())
+}
+
+fn press_owner_buttons(mut ctx: ui_im.UiContext, input: ui_im.InputState, overlay: bool) -> bool {
+    ui_im.begin_frame(mut ctx, 240.0f32, 100.0f32, input)
+    let a = widgets.button_id_bytes(mut ctx, ui_im.widget_id(1u64), ui_im.rect(0.0, 0.0, 60.0,
+        40.0), b"A", 1.0)
+    let b = widgets.button_id_bytes(mut ctx, ui_im.widget_id(2u64),
+        ui_im.rect(60.0, 0.0, 60.0, 40.0), b"B", 1.0)
+    let c = if overlay {
+        widgets.button_id_bytes(mut ctx, ui_im.widget_id(3u64), ui_im.rect(10.0, 10.0, 40.0, 20.0),
+            b"C", 1.0)
+    } else {
+        false
+    }
+    ui_im.end_frame(mut ctx)
+    a || b || c
+}
+
+@test
+fn pointer_release_cancels_for_drag_out_different_widget_or_new_overlap() -> Result[(), String] {
+    for case in 0u64 .. 4u64 {
+        let mut ctx = ui_im.new_context(128, 192, 32, 8, 16)
+        let mut press = ui_im.empty_input()
+        press.pointer = math3d.Vec2(x: 20.0, y: 20.0)
+        press.pointer_down = true
+        press.pointer_pressed = true
+        assert(!press_owner_buttons(mut ctx, press, false))
+        assert(ctx.active_id == 1u64 && ctx.clicked_id == 0u64)
+        let mut release = ui_im.empty_input()
+        release.pointer = math3d.Vec2(x: if case == 0u64 {
+            200.0f32
+        } else if case == 1u64 {
+            90.0f32
+        } else {
+            20.0f32
+        }, y: 20.0)
+        release.pointer_released = true
+        release.key_escape = case == 3u64
+        assert(!press_owner_buttons(mut ctx, release, case == 2u64))
+        assert(ctx.active_id == 0u64 && ctx.clicked_id == 0u64)
+        assert(!press_owner_buttons(mut ctx, ui_im.empty_input(), false))
+    }
+    Ok(())
+}
+
+fn controls_for_focus(mut ctx: ui_im.UiContext, input: ui_im.InputState, shift: bool,
+    show_b: bool) -> (bool, bool, f32) {
+    ui_im.begin_frame_with_shift(mut ctx, 240.0f32, 100.0f32, input, shift)
+    let a = widgets.button_id_bytes(mut ctx, ui_im.widget_id(1u64), ui_im.rect(0.0, 0.0, 60.0,
+        40.0), b"A", 1.0)
+    let b = if show_b {
+        let (_, changed) = widgets.toggle_value_bytes(mut ctx, ui_im.widget_id(2u64),
+            ui_im.rect(60.0, 0.0, 60.0, 40.0), b"B", false, 1.0)
+        changed
+    } else {
+        false
+    }
+    let (value, _) = widgets.slider_id_bytes(mut ctx, ui_im.widget_id(3u64),
+        ui_im.rect(120.0, 0.0, 60.0, 40.0), b"C", 50.0, 0.0, 100.0, 1.0)
+    ui_im.end_frame(mut ctx)
+    (a, b, value)
+}
+
+@test
+fn native_controls_traverse_activate_draw_focus_and_recover() -> Result[(), String] {
+    let mut ctx = ui_im.new_context(256, 384, 64, 8, 16)
+    let _ = controls_for_focus(mut ctx, ui_im.empty_input(), false, true)
+    let unfocused_vertices = ctx.draw_list.vertex_count
+    let mut inp = ui_im.empty_input()
+    inp.key_tab = true
+    let _ = controls_for_focus(mut ctx, inp, false, true)
+    assert(ctx.focus_id == 1u64)
+    assert(ctx.draw_list.vertex_count == unfocused_vertices + 16u32)
+    let _ = controls_for_focus(mut ctx, inp, true, true)
+    assert(ctx.focus_id == 3u64)
+    let _ = controls_for_focus(mut ctx, inp, true, true)
+    assert(ctx.focus_id == 2u64)
+    inp.key_tab = false
+    inp.key_enter = true
+    let (a0, b0, _) = controls_for_focus(mut ctx, inp, false, true)
+    assert(!a0 && !b0 && ctx.clicked_id == 2u64)
+    let (a1, b1, _) = controls_for_focus(mut ctx, ui_im.empty_input(), false, true)
+    assert(!a1 && b1 && ctx.clicked_id == 0u64)
+    let (_, b2, _) = controls_for_focus(mut ctx, ui_im.empty_input(), false, true)
+    assert(!b2)
+    let (a2, b3, _) = controls_for_focus(mut ctx, inp, false, false)
+    assert(!a2 && !b3 && ctx.focus_id == 1u64 && ctx.clicked_id == 0u64)
+    let _ = controls_for_focus(mut ctx, inp, false, false)
+    assert(ctx.clicked_id == 1u64)
+    let (a3, _, _) = controls_for_focus(mut ctx, ui_im.empty_input(), false, false)
+    assert(a3)
+    inp.key_tab = true
+    inp.key_enter = false
+    inp.key_right = true
+    let (_, _, value) = controls_for_focus(mut ctx, inp, false, false)
+    assert(ctx.focus_id == 3u64 && float.eq(value, 51.0f32))
     Ok(())
 }
