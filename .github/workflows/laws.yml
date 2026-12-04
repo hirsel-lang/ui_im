@@ -35,13 +35,17 @@ jobs:
         with:
           persist-credentials: false
       - id: cache-hirsel
+        if: runner.os == 'macOS'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/hirsel
           key: hirsel-${{ matrix.target }}-${{ hashFiles('HIRSEL-PIN') }}
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+        if: runner.os == 'Linux'
       - name: Install the pinned Hirsel toolchain
+        if: runner.os == 'macOS'
         run: tools/install-hirsel
-      - if: steps.cache-hirsel.outputs.cache-hit != 'true'
+      - if: runner.os == 'macOS' && steps.cache-hirsel.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/hirsel
