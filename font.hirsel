@@ -427,6 +427,7 @@ pub fn bitmap_glyph_bits(b: u8) -> u64 noalloc {
 
 /// Generates the 128x64 RGBA8 texture atlas (32,768 bytes) for the built-in 8x8
 /// bitmap font so the renderer can upload it once as `TEXTURE_BITMAP_FONT` (id 1).
+/// Bind a nearest-filtered sampler at mip level zero for bitmap text.
 pub fn bitmap_atlas_rgba8(mut out: Bytes) {
     let atlas_w: u64 = int.widen(BITMAP_ATLAS_WIDTH)
     let atlas_h: u64 = int.widen(BITMAP_ATLAS_HEIGHT)

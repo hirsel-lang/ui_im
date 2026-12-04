@@ -105,6 +105,11 @@ Caller-supplied signed-distance font atlases follow Chris Green (SIGGRAPH 2007):
 
 `font.bitmap_atlas_rgba8(mut out)` writes a `128×64` RGBA8 texture (`32,768` bytes) containing the 95 printable ASCII glyphs (`0x20..=0x7E`) arranged in a `16` column × `6` row grid of `8×8` cells (`index = byte - 0x20`). Upload it once as `TEXTURE_BITMAP_FONT` (`1`).
 
+Sample `PIPELINE_BITMAP_TEXT` with nearest minification and magnification,
+clamp-to-edge addressing and mip level zero. The UVs cover the full 8×8 tile.
+Use integer framebuffer origins at native scale and 2× so each output pixel
+samples exactly one bitmap texel. SDF and other textures keep their own samplers.
+
 ## Zero-Allocation Per Frame
 
 Preallocate `UiContext` via `ui_im.new_context(...)` (or `ui_im.reserve_context(...)`), preallocate caller scratch buffers (`scratch_order: List[u32]` for `hud.scoreboard`, `packed_out: Bytes` for `draw.pack_draw_list`), and pass borrowed `Bytes` slices for labels. After one warm-up frame, full HUD and scoreboard frames run under `bound bytes 0`.
