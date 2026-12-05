@@ -1,11 +1,11 @@
 name: Package laws
 on:
   pull_request:
-  schedule:
-    - cron: '41 5 * * *'
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '10 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -16,40 +16,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
-
   laws:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: macos-26
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
+
+  darwin:
+    # Darwin keeps its own source-pinned toolchain until a qualified release ships a Darwin asset (G-49).
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - id: cache-hirsel
-        if: runner.os == 'macOS'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/hirsel
-          key: hirsel-${{ matrix.target }}-${{ hashFiles('HIRSEL-PIN') }}
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
-        if: runner.os == 'Linux'
+          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
       - name: Install the pinned Hirsel toolchain
-        if: runner.os == 'macOS'
         run: tools/install-hirsel
-      - if: runner.os == 'macOS' && steps.cache-hirsel.outputs.cache-hit != 'true'
+      - if: steps.cache-hirsel.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/hirsel
-          key: hirsel-${{ matrix.target }}-${{ hashFiles('HIRSEL-PIN') }}
+          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
       - name: Check the format, the package and its authority
         run: |
           hirsel fmt --check .
