@@ -3,6 +3,9 @@
 /// Binary layout (little-endian throughout):
 /// - Vertex (24 bytes):
 ///   `pos_x: f32`, `pos_y: f32`, `uv_x: f32`, `uv_y: f32`, `color: u32 (RGBA8)`, `flags: u32`.
+///   `PIPELINE_RING` quads (`ring`) reuse the record: `uv` is the vertex offset from the
+///   ring centre in pixels, even vertices carry the inner colour and radius, odd vertices
+///   the outer ones, and flags bits 2..31 hold the radius as `f32` bits 2..31.
 /// - Index (4 bytes): `u32` vertex index, 6 indices per quad (`0, 1, 2, 0, 2, 3`).
 /// - Command (32 bytes):
 ///   `first_index: u32`, `index_count: u32`, `texture_id: u32`, `pipeline_mode: u32`,
@@ -97,6 +100,17 @@ fn push_vertex(
     list.put_word_le(mut dl.vertices, flags)
 }
 
+fn finish_quad(mut dl: ui_im.DrawList, base: u32) {
+    list.put_word_le(mut dl.indices, base)
+    list.put_word_le(mut dl.indices, base + 1u32)
+    list.put_word_le(mut dl.indices, base + 2u32)
+    list.put_word_le(mut dl.indices, base)
+    list.put_word_le(mut dl.indices, base + 2u32)
+    list.put_word_le(mut dl.indices, base + 3u32)
+    dl.vertex_count = base + 4u32
+    dl.index_count = dl.index_count + 6u32
+}
+
 /// Emits one axis-aligned quad clipped strictly against the active scissor
 /// rectangle, linearly interpolating UVs for any clipped edges.
 pub fn push_quad(
@@ -140,14 +154,7 @@ pub fn push_quad(
     push_vertex(mut ctx.draw_list, x1, y0, cu1, cv0, color.rgba, flags)
     push_vertex(mut ctx.draw_list, x1, y1, cu1, cv1, color.rgba, flags)
     push_vertex(mut ctx.draw_list, x0, y1, cu0, cv1, color.rgba, flags)
-    list.put_word_le(mut ctx.draw_list.indices, base)
-    list.put_word_le(mut ctx.draw_list.indices, base + 1u32)
-    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
-    list.put_word_le(mut ctx.draw_list.indices, base)
-    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
-    list.put_word_le(mut ctx.draw_list.indices, base + 3u32)
-    ctx.draw_list.vertex_count = base + 4u32
-    ctx.draw_list.index_count = ctx.draw_list.index_count + 6u32
+    finish_quad(mut ctx.draw_list, base)
 }
 
 /// Emits a solid-colored axis-aligned rectangle clipped to the active scissor rect.
@@ -299,14 +306,63 @@ pub fn line_segment(
     push_vertex(mut ctx.draw_list, p1x, p1y, 1.0f32, 0.0f32, color.rgba, 0u32)
     push_vertex(mut ctx.draw_list, p2x, p2y, 1.0f32, 1.0f32, color.rgba, 0u32)
     push_vertex(mut ctx.draw_list, p3x, p3y, 0.0f32, 1.0f32, color.rgba, 0u32)
-    list.put_word_le(mut ctx.draw_list.indices, base)
-    list.put_word_le(mut ctx.draw_list.indices, base + 1u32)
-    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
-    list.put_word_le(mut ctx.draw_list.indices, base)
-    list.put_word_le(mut ctx.draw_list.indices, base + 2u32)
-    list.put_word_le(mut ctx.draw_list.indices, base + 3u32)
-    ctx.draw_list.vertex_count = base + 4u32
-    ctx.draw_list.index_count = ctx.draw_list.index_count + 6u32
+    finish_quad(mut ctx.draw_list, base)
+}
+
+/// Ring vertex flags: `PIPELINE_RING` in bits 0..1 and `radius` as `f32` bits 2..31.
+fn ring_flags(radius: f32) -> u32 noalloc {
+    (float.to_bits32(radius) & 0xfffffffcu32) | ui_im.PIPELINE_RING
+}
+
+/// Emits one `PIPELINE_RING` quad painting the pixels whose centres lie at a distance
+/// `d` with `inner_r <= d <= outer_r` from `center`. The colour blends linearly from
+/// `inner_color` at `inner_r` to `outer_color` at `outer_r` in RGBA8 space (as vertex
+/// colours interpolate); both edges are antialiased over one pixel with coverage
+/// `clamp(0.5 + outer_r - d, 0, 1) * clamp(0.5 + d - inner_r, 0, 1)`, the inner factor
+/// being 1 when `inner_r <= 0`. The quad is the square `center +- (outer_r + 1)`, clipped
+/// to the active scissor rectangle like `rect_filled`. Nothing is drawn unless
+/// `outer_r > max(inner_r, 0)`.
+pub fn ring(
+    mut ctx: ui_im.UiContext,
+    center: math3d.Vec2,
+    inner_r: f32,
+    outer_r: f32,
+    inner_color: ui_im.Color,
+    outer_color: ui_im.Color,
+) {
+    let inner = if float.gt(inner_r, 0.0f32) {
+        inner_r
+    } else {
+        0.0f32
+    }
+    if !float.gt(outer_r, inner) {
+        return
+    }
+    let reach = outer_r + 1.0f32
+    let r = ui_im.rect(center.x - reach, center.y - reach, reach * 2.0f32, reach * 2.0f32)
+    let clip = ui_im.current_clip(ctx)
+    let c = ui_im.rect_intersect(r, clip)
+    if ui_im.rect_is_empty(c) {
+        return
+    }
+    let x0 = c.x
+    let y0 = c.y
+    let x1 = c.x + c.w
+    let y1 = c.y + c.h
+    let fi = ring_flags(inner)
+    let fo = ring_flags(outer_r)
+    let base = ctx.draw_list.vertex_count
+    begin_or_extend_command(mut ctx.draw_list, ui_im.TEXTURE_SOLID, ui_im.PIPELINE_RING, clip, 6u32)
+    push_vertex(mut ctx.draw_list, x0, y0, x0 - center.x, y0 - center.y, inner_color.rgba, fi)
+    push_vertex(mut ctx.draw_list, x1, y0, x1 - center.x, y0 - center.y, outer_color.rgba, fo)
+    push_vertex(mut ctx.draw_list, x1, y1, x1 - center.x, y1 - center.y, inner_color.rgba, fi)
+    push_vertex(mut ctx.draw_list, x0, y1, x0 - center.x, y1 - center.y, outer_color.rgba, fo)
+    finish_quad(mut ctx.draw_list, base)
+}
+
+/// Emits an antialiased filled disc of radius `r`: `ring` with `inner_r = 0`.
+pub fn circle_filled(mut ctx: ui_im.UiContext, center: math3d.Vec2, r: f32, color: ui_im.Color) {
+    ring(mut ctx, center, 0.0f32, r, color, color)
 }
 
 pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 noalloc {

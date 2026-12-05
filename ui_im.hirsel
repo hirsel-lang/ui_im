@@ -27,6 +27,9 @@ pub const PIPELINE_SDF_TEXT: u32 = 1u32
 
 pub const PIPELINE_BITMAP_TEXT: u32 = 2u32
 
+/// Antialiased ring or disc shaded from the distance to its centre (`draw.ring`).
+pub const PIPELINE_RING: u32 = 3u32
+
 /// Axis-aligned rectangle in screen-space pixels (origin top-left, +x right, +y down).
 pub type Rect: codec {
     x: f32,

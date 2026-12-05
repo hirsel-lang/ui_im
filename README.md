@@ -5,7 +5,7 @@ Zero-allocation immediate-mode UI, HUD, and menu builder for Hirsel. Emits a fla
 ## Modules
 
 - `ui_im`: Core types (`Rect`, `Color`, `WidgetId`, `Anchor`, `InputState`, `Theme`, `DrawCommand`, `DrawList`, `UiContext`), stable 64-bit FNV-1a ID hashing, frame lifecycle (`begin_frame`, `end_frame`, `hit_test`, `clicked_widget`), and open-addressed persistent widget state.
-- `draw`: Packed binary draw-list encoder/decoder, exact axis-aligned scissor clipping with proportional UV interpolation, command batching, 2D primitives (`push_quad`, `rect_filled`, `rect_stroke`, `rect_textured`, `progress_bar`, `line_segment`), and zero-allocation ASCII number formatters.
+- `draw`: Packed binary draw-list encoder/decoder, exact axis-aligned scissor clipping with proportional UV interpolation, command batching, 2D primitives (`push_quad`, `rect_filled`, `rect_stroke`, `rect_textured`, `progress_bar`, `line_segment`, and the one-quad antialiased `ring` and `circle_filled`), and zero-allocation ASCII number formatters.
 - `font`: Signed-distance text (Chris Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007) with a documented binary metrics table codec, plus a built-in public-domain 8×8 ASCII bitmap font (`0x20..=0x7E`) and 128×64 RGBA8 atlas generator.
 - `layout`: Anchored rectangles, row/column containers, nested scissor clip stack, and persistent vertical scroll regions.
 - `widgets`: Labels (bitmap and SDF), panels, buttons, toggles, sliders, and virtualized row-range calculation.
@@ -44,7 +44,7 @@ Payload immediately following offset `32`:
 | `8` | 4 | `f32` | `uv_x` | Normalized texture U in `[0.0, 1.0]` |
 | `12` | 4 | `f32` | `uv_y` | Normalized texture V in `[0.0, 1.0]` |
 | `16` | 4 | `u32` | `color` | Packed `RGBA8` (`byte 16 = R`, `17 = G`, `18 = B`, `19 = A`) |
-| `20` | 4 | `u32` | `flags` | Bits `0..1`: `pipeline_mode`; bits `2..15`: `0`; bits `16..31`: `u16` unsigned 8.8 fixed-point SDF `screen_px_range` (`0` for non-SDF) |
+| `20` | 4 | `u32` | `flags` | Bits `0..1`: `pipeline_mode`; bits `2..15`: `0`; bits `16..31`: `u16` unsigned 8.8 fixed-point SDF `screen_px_range` (`0` for non-SDF). Ring quads (mode `3`): bits `2..31` are the radius's `f32` bits `2..31` |
 
 ### 3. Index Record (`4` bytes)
 
@@ -58,13 +58,17 @@ Payload immediately following offset `32`:
 | `0` | 4 | `u32` | `first_index` | Start offset into the index buffer (in indices, not bytes) |
 | `4` | 4 | `u32` | `index_count` | Number of indices to draw |
 | `8` | 4 | `u32` | `texture_id` | `0` = solid white pixel, `1` = built-in 8×8 bitmap font atlas, `>= 2` = caller texture/SDF atlas |
-| `12` | 4 | `u32` | `pipeline_mode` | `0` = solid/textured, `1` = SDF text, `2` = bitmap text |
+| `12` | 4 | `u32` | `pipeline_mode` | `0` = solid/textured, `1` = SDF text, `2` = bitmap text, `3` = ring |
 | `16` | 4 | `f32` | `clip_x` | Scissor rectangle left (pixels) |
 | `20` | 4 | `f32` | `clip_y` | Scissor rectangle top (pixels) |
 | `24` | 4 | `f32` | `clip_w` | Scissor rectangle width (pixels, `>= 0`) |
 | `28` | 4 | `f32` | `clip_h` | Scissor rectangle height (pixels, `>= 0`) |
 
 Consecutive quads sharing `(texture_id, pipeline_mode, clip)` are automatically coalesced into one draw command. Every emitted vertex is guaranteed to lie inside its command's scissor rectangle.
+
+### 5. Ring quads (`pipeline_mode = 3`)
+
+`draw.ring(mut ctx, center, inner_r, outer_r, inner_color, outer_color)` emits one quad, the square `center ± (outer_r + 1)` clipped like `rect_filled`. Its `uv` is the vertex offset from `center` in pixels. Vertices 0 and 2 carry `inner_color` and `inner_r`, vertices 1 and 3 `outer_color` and `outer_r`. At a pixel centre's distance `d = length(uv)` the shader blends linearly from `inner_color` at `inner_r` to `outer_color` at `outer_r` in RGBA8 space, like interpolated vertex colours. It scales alpha by `clamp(0.5 + outer_r - d, 0, 1) * clamp(0.5 + d - inner_r, 0, 1)`, and the inner factor is 1 when `inner_r` is 0. `draw.circle_filled(mut ctx, center, r, color)` is `ring` with `inner_r = 0`. `hirsel.ai/gfx` 1.2.0 `shaders/ui_im.slang` implements the vertex and pixel stages, and `common.slang`'s `ui_ring` is the pixel function for UI fragment shaders that pair with its `vs_ui`.
 
 ## SDF Font Metrics Binary Format
 

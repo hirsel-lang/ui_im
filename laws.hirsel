@@ -1055,3 +1055,68 @@ fn native_controls_traverse_activate_draw_focus_and_recover() -> Result[(), Stri
     assert(ctx.focus_id == 3u64 && float.eq(value, 51.0f32))
     Ok(())
 }
+
+fn check_ring_vertex(dl: ui_im.DrawList, v: u64, x: f32, y: f32, ux: f32, uy: f32,
+    color: ui_im.Color, flags: u32) {
+    let p = draw.read_vertex_pos(dl, v)
+    let uv = draw.read_vertex_uv(dl, v)
+    assert(float.eq(p.x, x) && float.eq(p.y, y))
+    assert(float.eq(uv.x, ux) && float.eq(uv.y, uy))
+    assert(draw.read_vertex_color(dl, v).rgba == color.rgba)
+    assert(draw.read_vertex_flags(dl, v) == flags)
+}
+
+/// bug: The ring quad misses its antialiased margin, its centre offsets come from the
+///      unclipped corner after scissoring, the inner and outer parameters land on the wrong
+///      vertices, or the Ramshoot scope housing needs more than five quads.
+/// oracle: Hand-derived quads. Ring (50, 50), radii 10 and 20 covers (29, 29)-(71, 71) with
+///         offsets -21..21; flags are mode 3 over f32 bits 10.0 = 0x41200000 and
+///         20.0 = 0x41a00000. At 2560x1440, r = floor(1440 * 0.47) = 676 and
+///         soft = floor(676 * 0.07) = 47: the housing ring (676, 2000) clips to the viewport
+///         with offsets (+-1280, +-720), and the rim ring (629, 676) covers 1280 +- 677,
+///         720 +- 677 (676 = 0x44290000, 2000 = 0x44fa0000, 629 = 0x441d4000).
+@test
+fn ring_emits_one_clipped_quad_with_centre_offsets() -> Result[(), String] {
+    let inner = ui_im.color_rgba(255, 255, 255, 255)
+    let outer = ui_im.color_rgba(0, 0, 0, 255)
+    let mut ctx = ui_im.new_context(64, 96, 8, 8, 16)
+    ui_im.begin_frame(mut ctx, 100.0f32, 100.0f32, ui_im.empty_input())
+    draw.ring(mut ctx, math3d.Vec2(x: 50.0f32, y: 50.0f32), 10.0f32, 20.0f32, inner, outer)
+    ui_im.end_frame(mut ctx)
+    assert(ctx.draw_list.vertex_count == 4u32 && ctx.draw_list.index_count == 6u32 &&
+        ctx.draw_list.command_count == 1u32)
+    let cmd = draw.read_command(ctx.draw_list, 0)
+    assert(cmd.texture_id == ui_im.TEXTURE_SOLID && cmd.pipeline_mode == 3u32)
+    check_ring_vertex(ctx.draw_list, 0, 29.0f32, 29.0f32, -21.0f32, -21.0f32, inner, 0x41200003u32)
+    check_ring_vertex(ctx.draw_list, 1, 71.0f32, 29.0f32, 21.0f32, -21.0f32, outer, 0x41a00003u32)
+    check_ring_vertex(ctx.draw_list, 2, 71.0f32, 71.0f32, 21.0f32, 21.0f32, inner, 0x41200003u32)
+    check_ring_vertex(ctx.draw_list, 3, 29.0f32, 71.0f32, -21.0f32, 21.0f32, outer, 0x41a00003u32)
+    let housing = ui_im.color_rgba(28, 31, 36, 255)
+    let clear = ui_im.color_rgba(28, 31, 36, 0)
+    let tone = ui_im.color_rgba(28, 31, 36, 115)
+    let mut scope = ui_im.new_context(64, 96, 8, 8, 16)
+    ui_im.begin_frame(mut scope, 2560.0f32, 1440.0f32, ui_im.empty_input())
+    let c = math3d.Vec2(x: 1280.0f32, y: 720.0f32)
+    draw.ring(mut scope, c, 676.0f32, 2000.0f32, housing, housing)
+    draw.ring(mut scope, c, 629.0f32, 676.0f32, clear, tone)
+    ui_im.end_frame(mut scope)
+    assert(scope.draw_list.vertex_count == 8u32 && scope.draw_list.index_count == 12u32 &&
+        scope.draw_list.command_count == 1u32)
+    check_ring_vertex(scope.draw_list, 0, 0.0f32, 0.0f32, -1280.0f32, -720.0f32, housing,
+        0x44290003u32)
+    check_ring_vertex(scope.draw_list, 1, 2560.0f32, 0.0f32, 1280.0f32, -720.0f32, housing,
+        0x44fa0003u32)
+    check_ring_vertex(scope.draw_list, 2, 2560.0f32, 1440.0f32, 1280.0f32, 720.0f32, housing,
+        0x44290003u32)
+    check_ring_vertex(scope.draw_list, 3, 0.0f32, 1440.0f32, -1280.0f32, 720.0f32, housing,
+        0x44fa0003u32)
+    check_ring_vertex(scope.draw_list, 4, 603.0f32, 43.0f32, -677.0f32, -677.0f32, clear,
+        0x441d4003u32)
+    check_ring_vertex(scope.draw_list, 5, 1957.0f32, 43.0f32, 677.0f32, -677.0f32, tone,
+        0x44290003u32)
+    check_ring_vertex(scope.draw_list, 6, 1957.0f32, 1397.0f32, 677.0f32, 677.0f32, clear,
+        0x441d4003u32)
+    check_ring_vertex(scope.draw_list, 7, 603.0f32, 1397.0f32, -677.0f32, 677.0f32, tone,
+        0x44290003u32)
+    Ok(())
+}
