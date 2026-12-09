@@ -3,15 +3,15 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/math3d@1", LockRow(
             kind: Published(
-                version: "1.1.0",
-                root: "sha256:98970fa94c946649f019c142083c6948e9928a69bd777f779bfac306c65c576d",
-                source: Git(url: "https://github.com/hirsel-lang/math3d", rev: "fe05e99c670dd415c0cdc6bb3e4c33cab69a64de"),
+                version: "1.1.1",
+                root: "sha256:a2b9e8ba481970d7ce15dd1cbef8b1b903961b6d8bf6eb34aa659543f91eefdf",
+                source: Git(url: "https://github.com/hirsel-lang/math3d", rev: "a58c1d3742ba7ebb4d74866c4a3ef69129c3429c"),
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/ui_im@1", LockRow(
             kind: Member(
-                version: "1.1.0",
+                version: "1.1.1",
                 dir: ".",
             ),
             edges: ["hirsel.ai/math3d@1", "std@1"],
