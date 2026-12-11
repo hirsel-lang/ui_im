@@ -1,3 +1,5 @@
+//! Zero-allocation immediate-mode UI, HUD, and menu builder emitting flat draw lists.
+
 /// Immediate-mode UI, HUD, and menu builder emitting a flat packed draw list.
 ///
 /// All frame output is written into preallocated `Bytes` buffers so that after
@@ -366,11 +368,13 @@ pub fn hash_u64_with_seed(seed: u64, v: u64) -> u64 noalloc {
 }
 
 pub fn widget_id(value: u64) -> WidgetId noalloc {
-    WidgetId(value: if value == 0u64 {
-        1u64
-    } else {
-        value
-    })
+    WidgetId(
+        value: if value == 0u64 {
+            1u64
+        } else {
+            value
+        },
+    )
 }
 
 pub fn current_id_seed(ctx: UiContext) -> u64 noalloc {
@@ -550,8 +554,13 @@ pub fn begin_frame(mut ctx: UiContext, viewport_w: f32, viewport_h: f32, input: 
 /// Begins a frame with the native Shift state associated with the Tab edge.
 /// Resolves traversal against the last completed layout and rebuilds the
 /// current frame's control order during drawing.
-pub fn begin_frame_with_shift(mut ctx: UiContext, viewport_w: f32, viewport_h: f32,
-    input: InputState, shift: bool) {
+pub fn begin_frame_with_shift(
+    mut ctx: UiContext,
+    viewport_w: f32,
+    viewport_h: f32,
+    input: InputState,
+    shift: bool,
+) {
     ctx.prev_clicked_id = ctx.clicked_id
     ctx.shift_tab = shift
     ctx.tab_advanced = input.key_tab && !input.key_escape && list.len(ctx.focus_controls) > 0
@@ -649,12 +658,15 @@ pub fn end_frame(mut ctx: UiContext) {
     }
     let focused = focus_index(ctx.focus_controls, ctx.focus_id)
     if let Some(i) = focused {
-        if ctx.input.key_enter && !ctx.input.key_escape && !ctx.input.pointer_pressed &&
-            ctx.clicked_id == 0u64 && ctx.focus_controls[i].enter_activates {
+        if ctx.input.key_enter
+            && !ctx.input.key_escape
+            && !ctx.input.pointer_pressed
+            && ctx.clicked_id == 0u64
+            && ctx.focus_controls[i].enter_activates {
             ctx.clicked_id = ctx.focus_id
         }
-    } else if ctx.focus_id != 0u64 || (ctx.input.key_tab && !ctx.input.key_escape &&
-        !ctx.tab_advanced) {
+    } else if ctx.focus_id != 0u64
+        || (ctx.input.key_tab && !ctx.input.key_escape && !ctx.tab_advanced) {
         ctx.focus_id = next_focus(ctx.focus_controls, 0u64, ctx.shift_tab)
     }
 }
@@ -668,8 +680,12 @@ pub fn focused_widget(ctx: UiContext) -> Option[WidgetId] noalloc {
     }
 }
 
-pkg fn register_focus_control(mut ctx: UiContext, id: WidgetId, bounds: Rect,
-    enter_activates: bool) -> Rect {
+pkg fn register_focus_control(
+    mut ctx: UiContext,
+    id: WidgetId,
+    bounds: Rect,
+    enter_activates: bool,
+) -> Rect {
     let clipped = register_hit_region(mut ctx, id, bounds)
     if !rect_is_empty(clipped) {
         list.push(mut ctx.focus_controls, FocusControl(id, enter_activates))

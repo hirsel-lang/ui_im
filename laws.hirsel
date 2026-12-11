@@ -42,8 +42,10 @@ pub fn geometry_quads_clipped_inside_scissor() -> Result[(), String] {
     }
     let uv0 = draw.read_vertex_uv(ctx.draw_list, 0)
     let uv2 = draw.read_vertex_uv(ctx.draw_list, 2)
-    if !float.eq(uv0.x, 0.25f32) || !float.eq(uv0.y, 0.25f32) || !float.eq(uv2.x, 0.75f32) ||
-        !float.eq(uv2.y, 0.75f32) {
+    if !float.eq(uv0.x, 0.25f32)
+        || !float.eq(uv0.y, 0.25f32)
+        || !float.eq(uv2.x, 0.75f32)
+        || !float.eq(uv2.y, 0.75f32) {
         return Error("clipped quad UV interpolation mismatch")
     }
     // Completely outside quad must emit zero vertices.
@@ -71,8 +73,11 @@ pub fn geometry_quads_clipped_inside_scissor() -> Result[(), String] {
             let qy = rand_f32(mut rng, -100.0f32, 800.0f32)
             let qw = rand_f32(mut rng, 1.0f32, 400.0f32)
             let qh = rand_f32(mut rng, 1.0f32, 300.0f32)
-            draw.rect_filled(mut ctx, ui_im.rect(qx, qy, qw, qh),
-                ui_im.color_rgba(80, 160, 240, 255))
+            draw.rect_filled(
+                mut ctx,
+                ui_im.rect(qx, qy, qw, qh),
+                ui_im.color_rgba(80, 160, 240, 255),
+            )
             q = q + 1
         }
         layout.pop_clip(mut ctx)
@@ -97,8 +102,10 @@ pub fn geometry_quads_clipped_inside_scissor() -> Result[(), String] {
         while k < count {
             let v_idx: u64 = int.widen(draw.read_index(ctx.draw_list, first + k))
             let p = draw.read_vertex_pos(ctx.draw_list, v_idx)
-            if float.lt(p.x, clip_x0) || float.gt(p.x, clip_x1) || float.lt(p.y, clip_y0) ||
-                float.gt(p.y, clip_y1) {
+            if float.lt(p.x, clip_x0)
+                || float.gt(p.x, clip_x1)
+                || float.lt(p.y, clip_y0)
+                || float.gt(p.y, clip_y1) {
                 return Error("emitted vertex escaped command scissor rectangle")
             }
             k = k + 1
@@ -211,8 +218,19 @@ pub fn identity_persists_across_sibling_insertions() -> Result[(), String] {
     ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, inp1)
     let sid = ui_im.id_from_bytes(ctx, slider_lbl)
     let scid = ui_im.id_from_bytes(ctx, scroll_lbl)
-    let (v1, _) = widgets.slider_id_bytes(mut ctx, sid, slider_r, slider_lbl, 0.0f32, 0.0f32,
-        100.0f32, 1.0f32)
+    let (
+        v1,
+        _,
+    ) = widgets.slider_id_bytes(
+        mut ctx,
+        sid,
+        slider_r,
+        slider_lbl,
+        0.0f32,
+        0.0f32,
+        100.0f32,
+        1.0f32,
+    )
     layout.set_scroll_y(mut ctx, scid, 42.0f32, 200.0f32)
     let _ = layout.begin_scroll(mut ctx, scid, scroll_r, 300.0f32, 20.0f32)
     layout.end_scroll(mut ctx, scroll_r, 300.0f32, 42.0f32)
@@ -241,8 +259,10 @@ pub fn identity_persists_across_sibling_insertions() -> Result[(), String] {
     }
     let sid2 = ui_im.id_from_bytes(ctx, slider_lbl)
     let scid2 = ui_im.id_from_bytes(ctx, scroll_lbl)
-    let (v2, changed2) = widgets.slider_id_bytes(mut ctx, sid2, slider_r, slider_lbl, v1, 0.0f32,
-        100.0f32, 1.0f32)
+    let (
+        v2,
+        changed2,
+    ) = widgets.slider_id_bytes(mut ctx, sid2, slider_r, slider_lbl, v1, 0.0f32, 100.0f32, 1.0f32)
     let sy2 = layout.begin_scroll(mut ctx, scid2, scroll_r, 300.0f32, 20.0f32)
     layout.end_scroll(mut ctx, scroll_r, 300.0f32, sy2)
     ui_im.end_frame(mut ctx)
@@ -352,8 +372,10 @@ fn check_inside(dl: ui_im.DrawList, area: ui_im.Rect) -> Result[(), String] {
     let mut v: u64 = 0
     while v < n {
         let p = draw.read_vertex_pos(dl, v)
-        if float.lt(p.x, area.x) || float.gt(p.x, area.x + area.w) || float.lt(p.y, area.y) ||
-            float.gt(p.y, area.y + area.h) {
+        if float.lt(p.x, area.x)
+            || float.gt(p.x, area.x + area.w)
+            || float.lt(p.y, area.y)
+            || float.gt(p.y, area.y + area.h) {
             return Error("scoreboard emitted a vertex outside its area")
         }
         v = v + 1
@@ -477,8 +499,11 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
     let mut compass_markers: List[hud.CompassMarker] = list.with_capacity(2)
     list.push(
         mut compass_markers,
-        hud.CompassMarker(angle_rad: 0.25f32, color: ui_im.color_rgba(255, 200, 40, 255),
-            size: 6.0f32),
+        hud.CompassMarker(
+            angle_rad: 0.25f32,
+            color: ui_im.color_rgba(255, 200, 40, 255),
+            size: 6.0f32,
+        ),
     )
     let mut map_markers: List[hud.MinimapMarker] = list.with_capacity(2)
     list.push(
@@ -552,10 +577,21 @@ pub fn zero_allocation_hud_and_scoreboard_under_bound_bytes_0() -> Result[(), St
     let mut packed_out: Bytes = list.with_capacity(524288)
     // Warm-up frame populates persistent widget state slots.
     ui_im.begin_frame(mut ctx, 1920.0f32, 1080.0f32, inp)
-    hud.killfeed(mut ctx, ui_im.rect(1500.0f32, 20.0f32, 400.0f32, 120.0f32), feed, 4, 22.0f32,
-        1.0f32)
-    hud.squad_list(mut ctx, ui_im.rect(20.0f32, 820.0f32, 240.0f32, 160.0f32), squad, 32.0f32,
-        1.0f32)
+    hud.killfeed(
+        mut ctx,
+        ui_im.rect(1500.0f32, 20.0f32, 400.0f32, 120.0f32),
+        feed,
+        4,
+        22.0f32,
+        1.0f32,
+    )
+    hud.squad_list(
+        mut ctx,
+        ui_im.rect(20.0f32, 820.0f32, 240.0f32, 160.0f32),
+        squad,
+        32.0f32,
+        1.0f32,
+    )
     hud.crosshair(mut ctx, math3d.Vec2(x: 960.0f32, y: 540.0f32), xhair)
     hud.compass(
         mut ctx,
@@ -839,9 +875,12 @@ pub fn sdf_metrics_codec_and_bitmap_atlas() -> Result[(), String] {
     let magic: u32 = list.word_le(buf, 0)
     let count: u32 = list.word_le(buf, 8)
     let second_cp: u32 = list.word_le(buf, 84)
-    if magic != 0x31464453u32 || count != 2u32 || !float.eq(draw.read_f32_le(buf, 40), 6.0f32) ||
-        second_cp != 66u32 || !float.eq(draw.read_f32_le(buf, 120), 0.68f32) || list.len(buf) !=
-        124 {
+    if magic != 0x31464453u32
+        || count != 2u32
+        || !float.eq(draw.read_f32_le(buf, 40), 6.0f32)
+        || second_cp != 66u32
+        || !float.eq(draw.read_f32_le(buf, 120), 0.68f32)
+        || list.len(buf) != 124 {
         return Error("SDF metrics bytes differ from the documented layout")
     }
     // Chris Green screen px range at font_size = 24, em_size = 48, distance_range = 6 => 3.0
@@ -880,8 +919,11 @@ pub fn sdf_metrics_codec_and_bitmap_atlas() -> Result[(), String] {
     let a0 = draw.read_vertex_pos(ctx.draw_list, 0)
     let a2 = draw.read_vertex_pos(ctx.draw_list, 2)
     let b0 = draw.read_vertex_pos(ctx.draw_list, 4)
-    if !near(a0.x, 11.2f32) || !near(a0.y, 22.4f32) || !near(a2.x, 26.8f32) || !near(a2.y,
-        40.4f32) || !near(b0.x, 28.72f32) {
+    if !near(a0.x, 11.2f32)
+        || !near(a0.y, 22.4f32)
+        || !near(a2.x, 26.8f32)
+        || !near(a2.y, 40.4f32)
+        || !near(b0.x, 28.72f32) {
         return Error("SDF glyph quads are not where the metrics place them")
     }
     let b_uv = draw.read_vertex_uv(ctx.draw_list, 4)
@@ -900,8 +942,11 @@ pub fn sdf_metrics_codec_and_bitmap_atlas() -> Result[(), String] {
     }
     // font8x8_basic 'A' rows: 0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00 (bit 0 = left).
     // Cell 0x41 - 0x20 = 33 sits at column 1, row 2 of the 16-wide grid: origin (8, 16).
-    if alpha_at(atlas, 10, 16) != 255u8 || alpha_at(atlas, 8, 16) != 0u8 || alpha_at(atlas, 8,
-        20) != 255u8 || alpha_at(atlas, 14, 20) != 0u8 || alpha_at(atlas, 9, 23) != 0u8 {
+    if alpha_at(atlas, 10, 16) != 255u8
+        || alpha_at(atlas, 8, 16) != 0u8
+        || alpha_at(atlas, 8, 20) != 255u8
+        || alpha_at(atlas, 14, 20) != 0u8
+        || alpha_at(atlas, 9, 23) != 0u8 {
         return Error("built-in atlas 'A' pixels differ from font8x8_basic")
     }
     Ok(())
@@ -918,40 +963,53 @@ fn bitmap_sampler_preserves_glyph_texels_at_native_and_double_scale() -> Result[
     }
     for scale in 1u64 .. 3u64 {
         ui_im.begin_frame(mut ctx, 1600.0f32, 32.0f32, ui_im.empty_input())
-        font.draw_bitmap_bytes(mut ctx, text, 3.0f32, 5.0f32, ui_im.f32_of(scale),
-            ui_im.color_rgba(255, 255, 255, 255))
+        font.draw_bitmap_bytes(
+            mut ctx,
+            text,
+            3.0f32,
+            5.0f32,
+            ui_im.f32_of(scale),
+            ui_im.color_rgba(255, 255, 255, 255),
+        )
         ui_im.end_frame(mut ctx)
         let cmd = draw.read_command(ctx.draw_list, 0)
-        assert(cmd.texture_id == ui_im.TEXTURE_BITMAP_FONT && cmd.pipeline_mode ==
-            ui_im.PIPELINE_BITMAP_TEXT)
+        assert(
+            cmd.texture_id == ui_im.TEXTURE_BITMAP_FONT
+                && cmd.pipeline_mode == ui_im.PIPELINE_BITMAP_TEXT,
+        )
         assert(cmd.index_count == 94u32 * 6u32)
         let pixels = 8u64 * scale
         for g in 0u64 .. 94u64 {
             let from = draw.read_vertex_pos(ctx.draw_list, 4u64 * g)
             let to = draw.read_vertex_pos(ctx.draw_list, 4u64 * g + 2u64)
             assert(float.eq(from.x, ui_im.f32_of(3u64 + pixels * g)) && float.eq(from.y, 5.0f32))
-            assert(float.eq(to.x - from.x, ui_im.f32_of(pixels)) && float.eq(to.y - from.y,
-                ui_im.f32_of(pixels)))
+            assert(
+                float.eq(to.x - from.x, ui_im.f32_of(pixels))
+                    && float.eq(to.y - from.y, ui_im.f32_of(pixels)),
+            )
             let uv0 = draw.read_vertex_uv(ctx.draw_list, 4u64 * g)
             let uv1 = draw.read_vertex_uv(ctx.draw_list, 4u64 * g + 2u64)
             let bits = font.bitmap_glyph_bits(int.truncate(g + 33u64))
             for y in 0u64 .. pixels {
                 let t = (ui_im.f32_of(y) + 0.5f32) / (to.y - from.y)
-                let sy: u64 = result.unwrap(float.to_int(float.floor((uv0.y + (uv1.y - uv0.y) * t) *
-                    64.0f32)))
+                let sy: u64 = result
+                    .unwrap(float.to_int(float.floor((uv0.y + (uv1.y - uv0.y) * t) * 64.0f32)))
                 for x in 0u64 .. pixels {
                     let s = (ui_im.f32_of(x) + 0.5f32) / (to.x - from.x)
-                    let sx: u64 = result.unwrap(float.to_int(float.floor((uv0.x + (uv1.x - uv0.x) *
-                        s) * 128.0f32)))
+                    let sx: u64 = result
+                        .unwrap(float.to_int(float.floor((uv0.x + (uv1.x - uv0.x) * s) * 128.0f32)))
                     let cell = g + 1u64
                     assert(sx == (cell % 16u64) * 8u64 + x / scale)
                     assert(sy == (cell / 16u64) * 8u64 + y / scale)
                     let set = ((bits >> ((y / scale) * 8u64 + x / scale)) & 1u64) != 0u64
-                    assert(atlas[(sy * 128u64 + sx) * 4u64 + 3u64] == if set {
-                        255u8
-                    } else {
-                        0u8
-                    })
+                    assert(
+                        atlas[(sy * 128u64 + sx) * 4u64 + 3u64]
+                            == if set {
+                                255u8
+                            } else {
+                                0u8
+                            },
+                    )
                 }
             }
         }
@@ -961,13 +1019,28 @@ fn bitmap_sampler_preserves_glyph_texels_at_native_and_double_scale() -> Result[
 
 fn press_owner_buttons(mut ctx: ui_im.UiContext, input: ui_im.InputState, overlay: bool) -> bool {
     ui_im.begin_frame(mut ctx, 240.0f32, 100.0f32, input)
-    let a = widgets.button_id_bytes(mut ctx, ui_im.widget_id(1u64), ui_im.rect(0.0, 0.0, 60.0,
-        40.0), b"A", 1.0)
-    let b = widgets.button_id_bytes(mut ctx, ui_im.widget_id(2u64),
-        ui_im.rect(60.0, 0.0, 60.0, 40.0), b"B", 1.0)
+    let a = widgets.button_id_bytes(
+        mut ctx,
+        ui_im.widget_id(1u64),
+        ui_im.rect(0.0, 0.0, 60.0, 40.0),
+        b"A",
+        1.0,
+    )
+    let b = widgets.button_id_bytes(
+        mut ctx,
+        ui_im.widget_id(2u64),
+        ui_im.rect(60.0, 0.0, 60.0, 40.0),
+        b"B",
+        1.0,
+    )
     let c = if overlay {
-        widgets.button_id_bytes(mut ctx, ui_im.widget_id(3u64), ui_im.rect(10.0, 10.0, 40.0, 20.0),
-            b"C", 1.0)
+        widgets.button_id_bytes(
+            mut ctx,
+            ui_im.widget_id(3u64),
+            ui_im.rect(10.0, 10.0, 40.0, 20.0),
+            b"C",
+            1.0,
+        )
     } else {
         false
     }
@@ -986,13 +1059,16 @@ fn pointer_release_cancels_for_drag_out_different_widget_or_new_overlap() -> Res
         assert(!press_owner_buttons(mut ctx, press, false))
         assert(ctx.active_id == 1u64 && ctx.clicked_id == 0u64)
         let mut release = ui_im.empty_input()
-        release.pointer = math3d.Vec2(x: if case == 0u64 {
-            200.0f32
-        } else if case == 1u64 {
-            90.0f32
-        } else {
-            20.0f32
-        }, y: 20.0)
+        release.pointer = math3d.Vec2(
+            x: if case == 0u64 {
+                200.0f32
+            } else if case == 1u64 {
+                90.0f32
+            } else {
+                20.0f32
+            },
+            y: 20.0,
+        )
         release.pointer_released = true
         release.key_escape = case == 3u64
         assert(!press_owner_buttons(mut ctx, release, case == 2u64))
@@ -1002,20 +1078,49 @@ fn pointer_release_cancels_for_drag_out_different_widget_or_new_overlap() -> Res
     Ok(())
 }
 
-fn controls_for_focus(mut ctx: ui_im.UiContext, input: ui_im.InputState, shift: bool,
-    show_b: bool) -> (bool, bool, f32) {
+fn controls_for_focus(
+    mut ctx: ui_im.UiContext,
+    input: ui_im.InputState,
+    shift: bool,
+    show_b: bool,
+) -> (bool, bool, f32) {
     ui_im.begin_frame_with_shift(mut ctx, 240.0f32, 100.0f32, input, shift)
-    let a = widgets.button_id_bytes(mut ctx, ui_im.widget_id(1u64), ui_im.rect(0.0, 0.0, 60.0,
-        40.0), b"A", 1.0)
+    let a = widgets.button_id_bytes(
+        mut ctx,
+        ui_im.widget_id(1u64),
+        ui_im.rect(0.0, 0.0, 60.0, 40.0),
+        b"A",
+        1.0,
+    )
     let b = if show_b {
-        let (_, changed) = widgets.toggle_value_bytes(mut ctx, ui_im.widget_id(2u64),
-            ui_im.rect(60.0, 0.0, 60.0, 40.0), b"B", false, 1.0)
+        let (
+            _,
+            changed,
+        ) = widgets.toggle_value_bytes(
+            mut ctx,
+            ui_im.widget_id(2u64),
+            ui_im.rect(60.0, 0.0, 60.0, 40.0),
+            b"B",
+            false,
+            1.0,
+        )
         changed
     } else {
         false
     }
-    let (value, _) = widgets.slider_id_bytes(mut ctx, ui_im.widget_id(3u64),
-        ui_im.rect(120.0, 0.0, 60.0, 40.0), b"C", 50.0, 0.0, 100.0, 1.0)
+    let (
+        value,
+        _,
+    ) = widgets.slider_id_bytes(
+        mut ctx,
+        ui_im.widget_id(3u64),
+        ui_im.rect(120.0, 0.0, 60.0, 40.0),
+        b"C",
+        50.0,
+        0.0,
+        100.0,
+        1.0,
+    )
     ui_im.end_frame(mut ctx)
     (a, b, value)
 }
@@ -1056,8 +1161,16 @@ fn native_controls_traverse_activate_draw_focus_and_recover() -> Result[(), Stri
     Ok(())
 }
 
-fn check_ring_vertex(dl: ui_im.DrawList, v: u64, x: f32, y: f32, ux: f32, uy: f32,
-    color: ui_im.Color, flags: u32) {
+fn check_ring_vertex(
+    dl: ui_im.DrawList,
+    v: u64,
+    x: f32,
+    y: f32,
+    ux: f32,
+    uy: f32,
+    color: ui_im.Color,
+    flags: u32,
+) {
     let p = draw.read_vertex_pos(dl, v)
     let uv = draw.read_vertex_uv(dl, v)
     assert(float.eq(p.x, x) && float.eq(p.y, y))
@@ -1083,8 +1196,11 @@ fn ring_emits_one_clipped_quad_with_centre_offsets() -> Result[(), String] {
     ui_im.begin_frame(mut ctx, 100.0f32, 100.0f32, ui_im.empty_input())
     draw.ring(mut ctx, math3d.Vec2(x: 50.0f32, y: 50.0f32), 10.0f32, 20.0f32, inner, outer)
     ui_im.end_frame(mut ctx)
-    assert(ctx.draw_list.vertex_count == 4u32 && ctx.draw_list.index_count == 6u32 &&
-        ctx.draw_list.command_count == 1u32)
+    assert(
+        ctx.draw_list.vertex_count == 4u32
+            && ctx.draw_list.index_count == 6u32
+            && ctx.draw_list.command_count == 1u32,
+    )
     let cmd = draw.read_command(ctx.draw_list, 0)
     assert(cmd.texture_id == ui_im.TEXTURE_SOLID && cmd.pipeline_mode == 3u32)
     check_ring_vertex(ctx.draw_list, 0, 29.0f32, 29.0f32, -21.0f32, -21.0f32, inner, 0x41200003u32)
@@ -1100,23 +1216,90 @@ fn ring_emits_one_clipped_quad_with_centre_offsets() -> Result[(), String] {
     draw.ring(mut scope, c, 676.0f32, 2000.0f32, housing, housing)
     draw.ring(mut scope, c, 629.0f32, 676.0f32, clear, tone)
     ui_im.end_frame(mut scope)
-    assert(scope.draw_list.vertex_count == 8u32 && scope.draw_list.index_count == 12u32 &&
-        scope.draw_list.command_count == 1u32)
-    check_ring_vertex(scope.draw_list, 0, 0.0f32, 0.0f32, -1280.0f32, -720.0f32, housing,
-        0x44290003u32)
-    check_ring_vertex(scope.draw_list, 1, 2560.0f32, 0.0f32, 1280.0f32, -720.0f32, housing,
-        0x44fa0003u32)
-    check_ring_vertex(scope.draw_list, 2, 2560.0f32, 1440.0f32, 1280.0f32, 720.0f32, housing,
-        0x44290003u32)
-    check_ring_vertex(scope.draw_list, 3, 0.0f32, 1440.0f32, -1280.0f32, 720.0f32, housing,
-        0x44fa0003u32)
-    check_ring_vertex(scope.draw_list, 4, 603.0f32, 43.0f32, -677.0f32, -677.0f32, clear,
-        0x441d4003u32)
-    check_ring_vertex(scope.draw_list, 5, 1957.0f32, 43.0f32, 677.0f32, -677.0f32, tone,
-        0x44290003u32)
-    check_ring_vertex(scope.draw_list, 6, 1957.0f32, 1397.0f32, 677.0f32, 677.0f32, clear,
-        0x441d4003u32)
-    check_ring_vertex(scope.draw_list, 7, 603.0f32, 1397.0f32, -677.0f32, 677.0f32, tone,
-        0x44290003u32)
+    assert(
+        scope.draw_list.vertex_count == 8u32
+            && scope.draw_list.index_count == 12u32
+            && scope.draw_list.command_count == 1u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        0,
+        0.0f32,
+        0.0f32,
+        -1280.0f32,
+        -720.0f32,
+        housing,
+        0x44290003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        1,
+        2560.0f32,
+        0.0f32,
+        1280.0f32,
+        -720.0f32,
+        housing,
+        0x44fa0003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        2,
+        2560.0f32,
+        1440.0f32,
+        1280.0f32,
+        720.0f32,
+        housing,
+        0x44290003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        3,
+        0.0f32,
+        1440.0f32,
+        -1280.0f32,
+        720.0f32,
+        housing,
+        0x44fa0003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        4,
+        603.0f32,
+        43.0f32,
+        -677.0f32,
+        -677.0f32,
+        clear,
+        0x441d4003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        5,
+        1957.0f32,
+        43.0f32,
+        677.0f32,
+        -677.0f32,
+        tone,
+        0x44290003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        6,
+        1957.0f32,
+        1397.0f32,
+        677.0f32,
+        677.0f32,
+        clear,
+        0x441d4003u32,
+    )
+    check_ring_vertex(
+        scope.draw_list,
+        7,
+        603.0f32,
+        1397.0f32,
+        -677.0f32,
+        677.0f32,
+        tone,
+        0x44290003u32,
+    )
     Ok(())
 }

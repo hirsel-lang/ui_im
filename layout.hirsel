@@ -1,3 +1,5 @@
+//! Immediate-mode rows, columns, anchors, scissor clip stack, and scrollable containers.
+
 /// Immediate-mode layout containers (rows, columns, anchors), scissor clip stack,
 /// and scrollable regions with persistent offset state.
 /// Computes an anchored rectangle inside `viewport` with `size` and pixel `offset`.
@@ -203,11 +205,11 @@ pub fn begin_scroll(
         Some(idx) => {
             let mut st = ctx.states[idx]
             scroll_y = st.scroll_y
-            if ui_im.rect_contains(clipped, ctx.input.pointer) && !float.eq(
-                ctx.input.scroll_delta.y, 0.0f32) {
+            if ui_im.rect_contains(clipped, ctx.input.pointer)
+                && !float.eq(ctx.input.scroll_delta.y, 0.0f32) {
                 scroll_y = scroll_y - ctx.input.scroll_delta.y * wheel_step
             }
-            scroll_y = draw.clamp_f32(scroll_y, 0.0f32, max_scroll)
+            scroll_y = draw.clamp(scroll_y, 0.0f32, max_scroll)
             st.scroll_y = scroll_y
             let _ = list.set(mut ctx.states, idx, st)
         },
@@ -233,7 +235,7 @@ pub fn set_scroll_y(
     match ui_im.state_slot_index(mut ctx, id) {
         Some(idx) => {
             let mut st = ctx.states[idx]
-            st.scroll_y = draw.clamp_f32(scroll_y, 0.0f32, limit)
+            st.scroll_y = draw.clamp(scroll_y, 0.0f32, limit)
             let _ = list.set(mut ctx.states, idx, st)
         },
         None => {},
@@ -248,17 +250,22 @@ pub fn end_scroll(
     scroll_y: f32,
 ) {
     let theme = ctx.theme
-    if float.gt(content_height, view_rect.h) && float.gt(view_rect.w, 8.0f32) && float.gt(
-        view_rect.h, 8.0f32) {
+    if float.gt(content_height, view_rect.h)
+        && float.gt(view_rect.w, 8.0f32)
+        && float.gt(view_rect.h, 8.0f32) {
         let bar_w: f32 = 4.0f32
-        let track = ui_im.rect(view_rect.x + view_rect.w - bar_w - 2.0f32, view_rect.y + 2.0f32,
-            bar_w, view_rect.h - 4.0f32)
+        let track = ui_im.rect(
+            view_rect.x + view_rect.w - bar_w - 2.0f32,
+            view_rect.y + 2.0f32,
+            bar_w,
+            view_rect.h - 4.0f32,
+        )
         draw.rect_filled(mut ctx, track, ui_im.color_with_alpha(theme.widget_bg, 160u8))
         let ratio = view_rect.h / content_height
-        let thumb_h = draw.clamp_f32(track.h * ratio, 12.0f32, track.h)
+        let thumb_h = draw.clamp(track.h * ratio, 12.0f32, track.h)
         let max_scroll = content_height - view_rect.h
         let t = if float.gt(max_scroll, 0.0f32) {
-            draw.clamp_f32(scroll_y / max_scroll, 0.0f32, 1.0f32)
+            draw.clamp(scroll_y / max_scroll, 0.0f32, 1.0f32)
         } else {
             0.0f32
         }

@@ -1,3 +1,5 @@
+//! Game HUD and menu builders including killfeed, squad list, scoreboard, and crosshair.
+
 /// Generic HUD and menu builders: killfeed, squad list, virtualized sortable
 /// scoreboard, crosshair, compass, minimap frame, settings menu, and debug overlay.
 ///
@@ -181,8 +183,14 @@ pub fn squad_list(
         }
         let cell = 8.0f32 * text_scale
         let ty = row_r.y + 3.0f32
-        font.draw_bitmap_bytes(mut ctx, members[i].role_tag, row_r.x + 8.0f32, ty, text_scale,
-            accent)
+        font.draw_bitmap_bytes(
+            mut ctx,
+            members[i].role_tag,
+            row_r.x + 8.0f32,
+            ty,
+            text_scale,
+            accent,
+        )
         let tag_w = font.measure_bitmap_bytes(members[i].role_tag, text_scale).x
         font.draw_bitmap_bytes(
             mut ctx,
@@ -229,8 +237,12 @@ fn compare_number[T: integer](a: T, b: T) -> Order noalloc {
     }
 }
 
-fn scoreboard_order(a: ScoreboardRow, b: ScoreboardRow, sort_key: ScoreSortKey, ascending: bool) ->
-    Order noalloc {
+fn scoreboard_order(
+    a: ScoreboardRow,
+    b: ScoreboardRow,
+    sort_key: ScoreSortKey,
+    ascending: bool,
+) -> Order noalloc {
     let cmp = match sort_key {
         ByScore => compare_number(a.score, b.score),
         ByEliminations => compare_number(a.eliminations, b.eliminations),
@@ -263,14 +275,19 @@ pub fn sort_scoreboard_indices(
     for i in 0u64 .. n {
         list.push(mut scratch_order, (int.truncate(i) : u32))
     }
-    list.heap_sort_by_index(mut scratch_order, 0, n, scoped fn(order: List[u32], i: u64, j: u64) ->
-        Order {
-        let a: u64 = int.widen(order[i])
-        let b: u64 = int.widen(order[j])
-        scoreboard_order(entries[a], entries[b], sort_key, ascending)
-    }, fn(mut order: List[u32], i: u64, j: u64) {
-        list.swap(mut order, i, j)
-    })
+    list.heap_sort_by_index(
+        mut scratch_order,
+        0,
+        n,
+        scoped fn(order: List[u32], i: u64, j: u64) -> Order {
+            let a: u64 = int.widen(order[i])
+            let b: u64 = int.widen(order[j])
+            scoreboard_order(entries[a], entries[b], sort_key, ascending)
+        },
+        fn(mut order: List[u32], i: u64, j: u64) {
+            list.swap(mut order, i, j)
+        },
+    )
 }
 
 /// Renders a sortable, virtualized scoreboard for any caller-supplied number of rows.
@@ -356,13 +373,7 @@ pub fn scoreboard(
 }
 
 // Draws `ctx.scratch_text` without borrowing `ctx` twice.
-fn draw_scratch_text(
-    mut ctx: ui_im.UiContext,
-    x: f32,
-    y: f32,
-    scale: f32,
-    color: ui_im.Color,
-) {
+fn draw_scratch_text(mut ctx: ui_im.UiContext, x: f32, y: f32, scale: f32, color: ui_im.Color) {
     let cell = 8.0f32 * scale
     let inv_w = 1.0f32 / 128.0f32
     let inv_h = 1.0f32 / 64.0f32
@@ -399,11 +410,19 @@ pub fn crosshair(mut ctx: ui_im.UiContext, center: math3d.Vec2, cfg: CrosshairCo
     let gap = cfg.gap + cfg.spread_px
     let half_t = cfg.thickness * 0.5f32
     let out = cfg.outline_px
-    let left_r = ui_im.rect(center.x - gap - cfg.length, center.y - half_t, cfg.length,
-        cfg.thickness)
+    let left_r = ui_im.rect(
+        center.x - gap - cfg.length,
+        center.y - half_t,
+        cfg.length,
+        cfg.thickness,
+    )
     let right_r = ui_im.rect(center.x + gap, center.y - half_t, cfg.length, cfg.thickness)
-    let top_r = ui_im.rect(center.x - half_t, center.y - gap - cfg.length, cfg.thickness,
-        cfg.length)
+    let top_r = ui_im.rect(
+        center.x - half_t,
+        center.y - gap - cfg.length,
+        cfg.thickness,
+        cfg.length,
+    )
     let bot_r = ui_im.rect(center.x - half_t, center.y + gap, cfg.thickness, cfg.length)
     if float.gt(out, 0.0f32) {
         draw.rect_filled(mut ctx, layout.inset_rect(left_r, -out), cfg.outline_color)
@@ -469,8 +488,11 @@ pub fn compass(
         let delta = wrap_angle_pi(tick_angle - heading_rad)
         let tx = center_x + delta * px_per_rad
         if float.ge(tx, bar_rect.x - 16.0f32) && float.le(tx, bar_rect.x + bar_rect.w + 16.0f32) {
-            draw.rect_filled(mut ctx, ui_im.rect(tx - 0.5f32, bar_rect.y, 1.0f32, 5.0f32),
-                theme.text_muted)
+            draw.rect_filled(
+                mut ctx,
+                ui_im.rect(tx - 0.5f32, bar_rect.y, 1.0f32, 5.0f32),
+                theme.text_muted,
+            )
             list.clear(mut ctx.scratch_text)
             list.push(mut ctx.scratch_text, CARDINAL_CHAR0[k])
             let c1 = CARDINAL_CHAR1[k]
@@ -648,7 +670,10 @@ pub fn settings_menu(
         let id = items[i].id
         match items[i].kind {
             ToggleSetting => {
-                let (nv, ch) = widgets.toggle_value_bytes(
+                let (
+                    nv,
+                    ch,
+                ) = widgets.toggle_value_bytes(
                     mut ctx,
                     id,
                     row_r,
@@ -662,7 +687,10 @@ pub fn settings_menu(
                 }
             },
             SliderSetting(min_val, max_val) => {
-                let (nv, ch) = widgets.slider_id_bytes(
+                let (
+                    nv,
+                    ch,
+                ) = widgets.slider_id_bytes(
                     mut ctx,
                     id,
                     row_r,
@@ -678,8 +706,13 @@ pub fn settings_menu(
                 }
             },
             ActionSetting => {
-                let clicked = widgets.button_id_bytes(mut ctx, id, row_r, items[i].label,
-                    text_scale)
+                let clicked = widgets.button_id_bytes(
+                    mut ctx,
+                    id,
+                    row_r,
+                    items[i].label,
+                    text_scale,
+                )
                 items[i].triggered = clicked
                 if clicked {
                     any_changed = true
@@ -750,7 +783,7 @@ pub fn debug_overlay(
         let mut i: u64 = 0
         while i < n {
             let ms = frame_times_ms[i]
-            let frac = draw.clamp_f32(ms / max_ms, 0.0f32, 1.0f32)
+            let frac = draw.clamp(ms / max_ms, 0.0f32, 1.0f32)
             let bh = graph_r.h * frac
             let bx = graph_r.x + ui_im.f32_of(i) * bar_w
             let col = if float.gt(ms, target_ms) {
@@ -766,7 +799,7 @@ pub fn debug_overlay(
             draw.rect_filled(mut ctx, ui_im.rect(bx, graph_r.y + graph_r.h - bh, w, bh), col)
             i = i + 1
         }
-        let target_frac = draw.clamp_f32(target_ms / max_ms, 0.0f32, 1.0f32)
+        let target_frac = draw.clamp(target_ms / max_ms, 0.0f32, 1.0f32)
         let ty = graph_r.y + graph_r.h * (1.0f32 - target_frac)
         draw.rect_filled(
             mut ctx,

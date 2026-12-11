@@ -1,3 +1,5 @@
+//! Packed draw-list encoding, decoding, scissor clipping, and 2D UI primitives.
+
 /// Packed draw-list encoding, decoding, scissor clipping, and 2D primitives.
 ///
 /// Binary layout (little-endian throughout):
@@ -24,8 +26,10 @@ pub fn read_f32_le(buf: Bytes, at: u64) -> f32 noalloc {
 }
 
 fn rect_bits_eq(a: ui_im.Rect, b: ui_im.Rect) -> bool noalloc {
-    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
-        float.to_bits32(a.w) == float.to_bits32(b.w) && float.to_bits32(a.h) == float.to_bits32(b.h)
+    float.to_bits32(a.x) == float.to_bits32(b.x)
+        && float.to_bits32(a.y) == float.to_bits32(b.y)
+        && float.to_bits32(a.w) == float.to_bits32(b.w)
+        && float.to_bits32(a.h) == float.to_bits32(b.h)
 }
 
 /// Encodes vertex flags: low 2 bits hold `pipeline_mode`, high 16 bits hold
@@ -59,8 +63,10 @@ fn begin_or_extend_command(
     clip: ui_im.Rect,
     added_indices: u32,
 ) {
-    if dl.has_active_cmd && dl.last_texture_id == texture_id && dl.last_pipeline_mode ==
-        pipeline_mode && rect_bits_eq(dl.last_clip, clip) {
+    if dl.has_active_cmd
+        && dl.last_texture_id == texture_id
+        && dl.last_pipeline_mode == pipeline_mode
+        && rect_bits_eq(dl.last_clip, clip) {
         let last_cmd: u64 = int.widen(dl.command_count - 1u32)
         let cmd_off = last_cmd * ui_im.COMMAND_STRIDE
         let old_count: u32 = list.word_le(dl.commands, cmd_off + 4)
@@ -83,15 +89,7 @@ fn begin_or_extend_command(
     dl.has_active_cmd = true
 }
 
-fn push_vertex(
-    mut dl: ui_im.DrawList,
-    x: f32,
-    y: f32,
-    u: f32,
-    v: f32,
-    rgba: u32,
-    flags: u32,
-) {
+fn push_vertex(mut dl: ui_im.DrawList, x: f32, y: f32, u: f32, v: f32, rgba: u32, flags: u32) {
     put_f32_le(mut dl.vertices, x)
     put_f32_le(mut dl.vertices, y)
     put_f32_le(mut dl.vertices, u)
@@ -174,12 +172,7 @@ pub fn rect_filled(mut ctx: ui_im.UiContext, r: ui_im.Rect, color: ui_im.Color) 
 }
 
 /// Emits a stroked axis-aligned rectangle outline of thickness `thickness`.
-pub fn rect_stroke(
-    mut ctx: ui_im.UiContext,
-    r: ui_im.Rect,
-    thickness: f32,
-    color: ui_im.Color,
-) {
+pub fn rect_stroke(mut ctx: ui_im.UiContext, r: ui_im.Rect, thickness: f32, color: ui_im.Color) {
     if ui_im.rect_is_empty(r) || float.le(thickness, 0.0f32) {
         return
     }
@@ -286,14 +279,14 @@ pub fn line_segment(
     let cy0 = clip.y
     let cx1 = clip.x + clip.w
     let cy1 = clip.y + clip.h
-    let p0x = clamp_f32(a.x + nx, cx0, cx1)
-    let p0y = clamp_f32(a.y + ny, cy0, cy1)
-    let p1x = clamp_f32(b.x + nx, cx0, cx1)
-    let p1y = clamp_f32(b.y + ny, cy0, cy1)
-    let p2x = clamp_f32(b.x - nx, cx0, cx1)
-    let p2y = clamp_f32(b.y - ny, cy0, cy1)
-    let p3x = clamp_f32(a.x - nx, cx0, cx1)
-    let p3y = clamp_f32(a.y - ny, cy0, cy1)
+    let p0x = clamp(a.x + nx, cx0, cx1)
+    let p0y = clamp(a.y + ny, cy0, cy1)
+    let p1x = clamp(b.x + nx, cx0, cx1)
+    let p1y = clamp(b.y + ny, cy0, cy1)
+    let p2x = clamp(b.x - nx, cx0, cx1)
+    let p2y = clamp(b.y - ny, cy0, cy1)
+    let p3x = clamp(a.x - nx, cx0, cx1)
+    let p3y = clamp(a.y - ny, cy0, cy1)
     let base = ctx.draw_list.vertex_count
     begin_or_extend_command(
         mut ctx.draw_list,
@@ -365,7 +358,7 @@ pub fn circle_filled(mut ctx: ui_im.UiContext, center: math3d.Vec2, r: f32, colo
     ring(mut ctx, center, 0.0f32, r, color, color)
 }
 
-pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 noalloc {
+pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 noalloc {
     if float.lt(v, lo) {
         lo
     } else if float.gt(v, hi) {

@@ -1,3 +1,5 @@
+//! Signed-distance field (SDF) glyph layout and text measurement.
+
 /// Signed-distance text rendering (Chris Green, "Improved Alpha-Tested
 /// Magnification for Vector Textures and Special Effects", SIGGRAPH 2007)
 /// and a built-in public-domain 8x8 ASCII bitmap font for debug overlays.
@@ -220,8 +222,10 @@ pub fn decode_utf8_at(data: Bytes, at: u64) -> (u32, u64) noalloc {
         let b1: u32 = int.widen(data[at + 1])
         let b2: u32 = int.widen(data[at + 2])
         let b3: u32 = int.widen(data[at + 3])
-        let cp = ((b0 & 0x07u32) << 18) | ((b1 & 0x3fu32) << 12) | ((b2 & 0x3fu32) << 6) | (b3 &
-            0x3fu32)
+        let cp = ((b0 & 0x07u32) << 18)
+            | ((b1 & 0x3fu32) << 12)
+            | ((b2 & 0x3fu32) << 6)
+            | (b3 & 0x3fu32)
         return (cp, at + 4)
     }
     (0xfffdu32, at + 1)
