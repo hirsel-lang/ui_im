@@ -138,6 +138,18 @@ pub type DrawCommand: codec {
     clip: Rect
 }
 
+/// Buffered indices and commands for one draw channel while channels are split.
+pub type DrawChannel {
+    indices: Bytes,
+    commands: Bytes,
+    index_count: u32,
+    command_count: u32,
+    last_texture_id: u32,
+    last_pipeline_mode: u32,
+    last_clip: Rect,
+    has_active_cmd: bool
+}
+
 /// Packed draw list for one frame.
 pub type DrawList {
     viewport_w: f32,
@@ -166,6 +178,9 @@ pub type UiContext {
     theme: Theme,
     input: InputState,
     draw_list: DrawList,
+    channels: List[DrawChannel],
+    channel_count: u32,
+    active_channel: u32,
     clip_stack: List[Rect],
     layout_stack: List[LayoutFrame],
     id_stack: List[u64],
@@ -465,6 +480,9 @@ pub fn new_context(
         theme: default_theme(),
         input: empty_input(),
         draw_list: new_draw_list(vertex_cap, index_cap, cmd_cap),
+        channels: list.with_capacity(0),
+        channel_count: 0u32,
+        active_channel: 0u32,
         clip_stack: list.with_capacity(32),
         layout_stack: list.with_capacity(32),
         id_stack: list.with_capacity(32),
@@ -613,6 +631,18 @@ pub fn begin_frame_with_shift(
     ctx.draw_list.index_count = 0u32
     ctx.draw_list.command_count = 0u32
     ctx.draw_list.has_active_cmd = false
+    ctx.channel_count = 0u32
+    ctx.active_channel = 0u32
+    let ch_len = list.len(ctx.channels)
+    let mut ci: u64 = 0
+    while ci < ch_len {
+        list.clear(mut ctx.channels[ci].indices)
+        list.clear(mut ctx.channels[ci].commands)
+        ctx.channels[ci].index_count = 0u32
+        ctx.channels[ci].command_count = 0u32
+        ctx.channels[ci].has_active_cmd = false
+        ci = ci + 1
+    }
     list.clear(mut ctx.clip_stack)
     list.push(mut ctx.clip_stack, ctx.viewport)
     list.clear(mut ctx.layout_stack)
@@ -623,8 +653,10 @@ pub fn begin_frame_with_shift(
 }
 
 /// Resolves pointer activation against this frame's final draw order.
+/// Merges any still-split draw channels into `ctx.draw_list`.
 /// Widget return values consume the completed activation on the next frame.
 pub fn end_frame(mut ctx: UiContext) {
+    draw.merge_channels(mut ctx)
     let top = find_top_hit(ctx.hit_regions, ctx.input.pointer)
     ctx.hot_id = top
     if ctx.input.key_escape {

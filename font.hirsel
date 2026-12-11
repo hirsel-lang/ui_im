@@ -24,6 +24,16 @@ pub const SDF_HEADER_STRIDE: u64 = 44
 
 pub const SDF_GLYPH_STRIDE: u64 = 40
 
+pub const SDF_KERN_MAGIC: u32 = 0x314e524bu32
+
+pub const SDF_KERN_VERSION: u32 = 1u32
+
+pub const SDF_KERN_HEADER_STRIDE: u64 = 16
+
+pub const SDF_KERN_PAIR_STRIDE: u64 = 12
+
+pub const SDF_KERN_PACKED16_STRIDE: u64 = 8
+
 pub const BITMAP_ATLAS_WIDTH: u32 = 128u32
 
 pub const BITMAP_ATLAS_HEIGHT: u32 = 64u32
@@ -55,6 +65,31 @@ pub type SdfFontMetrics {
     descent: f32,
     distance_range: f32,
     glyphs: List[SdfGlyph]
+}
+
+/// Pairwise kerning adjustment in em-units between two adjacent Unicode scalar values.
+pub type SdfKernPair: codec {
+    left: u32,
+    right: u32,
+    delta_em: f32
+}
+
+/// Sorted pairwise kerning table for O(log N) zero-allocation lookup.
+pub type SdfKernTable {
+    pairs: List[SdfKernPair]
+}
+
+/// Styling options for deterministic SDF text measurement and layout.
+/// When `tabular_digits` is true, ASCII digits `'0'..'9'` advance by a uniform
+/// cell width (`tabular_advance_em` if positive, otherwise the font's maximum
+/// digit advance), center horizontally inside that cell, and suppress kerning
+/// involving digits so numeric readouts never jitter.
+pub type SdfTextStyle: codec {
+    font_size: f32,
+    tracking_em: f32,
+    use_kerning: bool,
+    tabular_digits: bool,
+    tabular_advance_em: f32
 }
 
 fn put_f32_le(mut out: Bytes, v: f32) {
@@ -229,6 +264,404 @@ pub fn decode_utf8_at(data: Bytes, at: u64) -> (u32, u64) noalloc {
         return (cp, at + 4)
     }
     (0xfffdu32, at + 1)
+}
+
+fn is_finite_f32(v: f32) -> bool noalloc {
+    (float.to_bits32(v) & 0x7f800000u32) != 0x7f800000u32
+}
+
+fn compare_kern_pair(a: SdfKernPair, b: SdfKernPair) -> Order noalloc {
+    if a.left < b.left {
+        Less
+    } else if a.left > b.left {
+        Greater
+    } else if a.right < b.right {
+        Less
+    } else if a.right > b.right {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+fn sort_and_dedup_kern_pairs(pairs: List[SdfKernPair]) -> List[SdfKernPair] {
+    let n = list.len(pairs)
+    let mut out: List[SdfKernPair] = list.with_capacity(n)
+    if n == 0 {
+        return take out
+    }
+    let mut sorted = true
+    let mut i: u64 = 1
+    while i < n {
+        if compare_kern_pair(pairs[i - 1], pairs[i]) != Less {
+            sorted = false
+            break
+        }
+        i = i + 1
+    }
+    if sorted {
+        let mut k: u64 = 0
+        while k < n {
+            list.push(mut out, pairs[k])
+            k = k + 1
+        }
+        return take out
+    }
+    let mut order: List[u64] = list.with_capacity(n)
+    for k in 0u64 .. n {
+        list.push(mut order, k)
+    }
+    list.heap_sort_by_index(
+        mut order,
+        0,
+        n,
+        scoped fn(ord: List[u64], a: u64, b: u64) -> Order {
+            let ia = ord[a]
+            let ib = ord[b]
+            let cmp = compare_kern_pair(pairs[ia], pairs[ib])
+            if cmp != Equal {
+                cmp
+            } else if ia < ib {
+                Less
+            } else if ia > ib {
+                Greater
+            } else {
+                Equal
+            }
+        },
+        fn(mut ord: List[u64], a: u64, b: u64) {
+            list.swap(mut ord, a, b)
+        },
+    )
+    let mut j: u64 = 0
+    while j < n {
+        let p = pairs[order[j]]
+        let out_n = list.len(out)
+        if out_n > 0 && out[out_n - 1].left == p.left && out[out_n - 1].right == p.right {
+            let _ = list.set(mut out, out_n - 1, p)
+        } else {
+            list.push(mut out, p)
+        }
+        j = j + 1
+    }
+    take out
+}
+
+/// Returns an empty kerning table.
+pub fn empty_kern_table() -> SdfKernTable {
+    SdfKernTable(pairs: list.with_capacity(0))
+}
+
+/// Builds a deterministic, sorted kerning table from caller-supplied pairs.
+/// Duplicate `(left, right)` pairs resolve to the last entry in input order.
+pub fn new_kern_table(pairs: List[SdfKernPair]) -> SdfKernTable {
+    SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs))
+}
+
+/// Encodes `SdfKernTable` into the little-endian `"KRN1"` binary table format:
+/// 16-byte header (`magic`, `version`, `pair_count`, `0`) followed by `pair_count`
+/// 12-byte records (`left: u32`, `right: u32`, `delta_em: f32`).
+pub fn encode_kern_table(mut out: Bytes, table: SdfKernTable) {
+    let n: u32 = int.truncate(list.len(table.pairs))
+    list.put_word_le(mut out, SDF_KERN_MAGIC)
+    list.put_word_le(mut out, SDF_KERN_VERSION)
+    list.put_word_le(mut out, n)
+    list.put_word_le(mut out, 0u32)
+    let mut i: u64 = 0
+    while i < list.len(table.pairs) {
+        let p = table.pairs[i]
+        list.put_word_le(mut out, p.left)
+        list.put_word_le(mut out, p.right)
+        put_f32_le(mut out, p.delta_em)
+        i = i + 1
+    }
+}
+
+/// Decodes a little-endian `"KRN1"` kerning table, sorting and validating entries.
+pub fn decode_kern_table(data: Bytes) -> Result[SdfKernTable, String] {
+    let len = list.len(data)
+    if len < SDF_KERN_HEADER_STRIDE {
+        return Error("sdf kerning truncated header")
+    }
+    let magic: u32 = list.word_le(data, 0)
+    if magic != SDF_KERN_MAGIC {
+        return Error("sdf kerning bad magic")
+    }
+    let version: u32 = list.word_le(data, 4)
+    if version != SDF_KERN_VERSION {
+        return Error("sdf kerning unsupported version")
+    }
+    let pair_count: u32 = list.word_le(data, 8)
+    let count_u64: u64 = int.widen(pair_count)
+    let expected = SDF_KERN_HEADER_STRIDE + count_u64 * SDF_KERN_PAIR_STRIDE
+    if len < expected {
+        return Error("sdf kerning truncated pair table")
+    }
+    let mut pairs: List[SdfKernPair] = list.with_capacity(count_u64)
+    let mut i: u64 = 0
+    while i < count_u64 {
+        let off = SDF_KERN_HEADER_STRIDE + i * SDF_KERN_PAIR_STRIDE
+        let delta = draw.read_f32_le(data, off + 8)
+        if !is_finite_f32(delta) {
+            return Error("sdf kerning non-finite delta")
+        }
+        list.push(
+            mut pairs,
+            SdfKernPair(
+                left: list.word_le(data, off),
+                right: list.word_le(data, off + 4),
+                delta_em: delta,
+            ),
+        )
+        i = i + 1
+    }
+    Ok(SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs)))
+}
+
+/// Decodes a compact packed-16 kerning table of 8-byte records:
+/// `((left << 16) | (right & 0xffff)): u32, delta_em: f32` (little-endian).
+pub fn decode_kern_pairs_packed16(data: Bytes) -> Result[SdfKernTable, String] {
+    let len = list.len(data)
+    if (len % SDF_KERN_PACKED16_STRIDE) != 0 {
+        return Error("sdf packed16 kerning length must be a multiple of 8 bytes")
+    }
+    let count = len / SDF_KERN_PACKED16_STRIDE
+    let mut pairs: List[SdfKernPair] = list.with_capacity(count)
+    let mut i: u64 = 0
+    while i < count {
+        let off = i * SDF_KERN_PACKED16_STRIDE
+        let key: u32 = list.word_le(data, off)
+        let delta = draw.read_f32_le(data, off + 4)
+        if !is_finite_f32(delta) {
+            return Error("sdf kerning non-finite delta")
+        }
+        list.push(mut pairs, SdfKernPair(left: key >> 16, right: key & 0xffffu32, delta_em: delta))
+        i = i + 1
+    }
+    Ok(SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs)))
+}
+
+/// Binary searches `table.pairs` for `(left, right)` in O(log N), zero-alloc.
+/// Returns `0.0` when no kerning pair is recorded.
+pub fn lookup_kern_em(table: SdfKernTable, left: u32, right: u32) -> f32 noalloc {
+    let mut lo: u64 = 0
+    let mut hi: u64 = list.len(table.pairs)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let p = table.pairs[mid]
+        if p.left == left && p.right == right {
+            return p.delta_em
+        }
+        if p.left < left || (p.left == left && p.right < right) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    0.0f32
+}
+
+/// Returns `true` for ASCII decimal digits `'0'..='9'`.
+pub fn is_ascii_digit(cp: u32) -> bool noalloc {
+    cp >= 0x30u32 && cp <= 0x39u32
+}
+
+/// Returns the deterministic tabular cell advance in em-units for ASCII digits
+/// `'0'..='9'` in `m`: the maximum positive digit advance, or `0.5` if none exist.
+pub fn sdf_tabular_digit_advance(m: SdfFontMetrics) -> f32 noalloc {
+    let mut max_adv: f32 = 0.0f32
+    let mut cp: u32 = 0x30u32
+    while cp <= 0x39u32 {
+        match lookup_sdf_glyph(m, cp) {
+            Some(g) => {
+                if float.gt(g.advance, max_adv) {
+                    max_adv = g.advance
+                }
+            },
+            None => {},
+        }
+        cp = cp + 1u32
+    }
+    if float.gt(max_adv, 0.0f32) {
+        max_adv
+    } else {
+        0.5f32
+    }
+}
+
+/// Default SDF text style with kerning enabled and proportional digits.
+pub fn sdf_text_style(font_size: f32) -> SdfTextStyle noalloc {
+    SdfTextStyle(
+        font_size: font_size,
+        tracking_em: 0.0f32,
+        use_kerning: true,
+        tabular_digits: false,
+        tabular_advance_em: 0.0f32,
+    )
+}
+
+/// Default SDF text style with kerning enabled and uniform tabular digits.
+pub fn sdf_tabular_style(font_size: f32) -> SdfTextStyle noalloc {
+    SdfTextStyle(
+        font_size: font_size,
+        tracking_em: 0.0f32,
+        use_kerning: true,
+        tabular_digits: true,
+        tabular_advance_em: 0.0f32,
+    )
+}
+
+fn effective_tabular_advance_em(m: SdfFontMetrics, style: SdfTextStyle) -> f32 noalloc {
+    if !style.tabular_digits {
+        return 0.0f32
+    }
+    if is_finite_f32(style.tabular_advance_em) && float.gt(style.tabular_advance_em, 0.0f32) {
+        style.tabular_advance_em
+    } else {
+        sdf_tabular_digit_advance(m)
+    }
+}
+
+fn pair_spacing_em(kern: SdfKernTable, style: SdfTextStyle, prev: u32, cp: u32) -> f32 noalloc {
+    let k = if style.use_kerning
+        && !(style.tabular_digits && (is_ascii_digit(prev) || is_ascii_digit(cp))) {
+        lookup_kern_em(kern, prev, cp)
+    } else {
+        0.0f32
+    }
+    k + style.tracking_em
+}
+
+/// Measures UTF-8 text in pixels using `m`, `kern`, and `style` (kerning, tracking,
+/// and optional tabular digits). Matches `draw_sdf_styled_bytes` pen advancement exactly.
+pub fn measure_sdf_styled_bytes(
+    m: SdfFontMetrics,
+    kern: SdfKernTable,
+    style: SdfTextStyle,
+    text: Bytes,
+) -> math3d.Vec2 noalloc {
+    let font_size = style.font_size
+    let tab_adv = effective_tabular_advance_em(m, style)
+    let mut pen_x: f32 = 0.0f32
+    let mut max_w: f32 = 0.0f32
+    let mut lines: f32 = 1.0f32
+    let mut prev: u32 = 0u32
+    let mut has_prev = false
+    let n = list.len(text)
+    let mut at: u64 = 0
+    while at < n {
+        let (cp, next_at) = decode_utf8_at(text, at)
+        at = next_at
+        if cp == 10u32 {
+            if float.gt(pen_x, max_w) {
+                max_w = pen_x
+            }
+            pen_x = 0.0f32
+            has_prev = false
+            lines = lines + 1.0f32
+        } else {
+            if has_prev {
+                pen_x = pen_x + pair_spacing_em(kern, style, prev, cp) * font_size
+            }
+            let adv_em = if style.tabular_digits && is_ascii_digit(cp) {
+                tab_adv
+            } else {
+                match lookup_sdf_glyph(m, cp) {
+                    Some(g) => g.advance,
+                    None => 0.5f32,
+                }
+            }
+            pen_x = pen_x + adv_em * font_size
+            prev = cp
+            has_prev = true
+        }
+    }
+    if float.gt(pen_x, max_w) {
+        max_w = pen_x
+    }
+    math3d.Vec2(x: max_w, y: lines * m.line_height * font_size)
+}
+
+/// Emits SDF glyph quads for UTF-8 `text` starting at `(x, y)` (top-left of line)
+/// with deterministic pair kerning, tracking, and optional centered tabular digits.
+pub fn draw_sdf_styled_bytes(
+    mut ctx: ui_im.UiContext,
+    m: SdfFontMetrics,
+    kern: SdfKernTable,
+    style: SdfTextStyle,
+    text: Bytes,
+    x: f32,
+    y: f32,
+    color: ui_im.Color,
+) {
+    let font_size = style.font_size
+    let tab_adv = effective_tabular_advance_em(m, style)
+    let px_range = sdf_screen_px_range(m, font_size)
+    let flags = draw.make_vertex_flags(ui_im.PIPELINE_SDF_TEXT, px_range)
+    let mut pen_x = x
+    let mut baseline_y = y + m.ascent * font_size
+    let line_step = m.line_height * font_size
+    let mut prev: u32 = 0u32
+    let mut has_prev = false
+    let n = list.len(text)
+    let mut at: u64 = 0
+    while at < n {
+        let (cp, next_at) = decode_utf8_at(text, at)
+        at = next_at
+        if cp == 10u32 {
+            pen_x = x
+            baseline_y = baseline_y + line_step
+            has_prev = false
+        } else {
+            if has_prev {
+                pen_x = pen_x + pair_spacing_em(kern, style, prev, cp) * font_size
+            }
+            let is_tab = style.tabular_digits && is_ascii_digit(cp)
+            match lookup_sdf_glyph(m, cp) {
+                Some(g) => {
+                    let adv_em = if is_tab {
+                        tab_adv
+                    } else {
+                        g.advance
+                    }
+                    let cell_off_em = if is_tab {
+                        (tab_adv - g.advance) * 0.5f32
+                    } else {
+                        0.0f32
+                    }
+                    let gw = g.width * font_size
+                    let gh = g.height * font_size
+                    if float.gt(gw, 0.0f32) && float.gt(gh, 0.0f32) {
+                        let gx = pen_x + (g.bearing_x + cell_off_em) * font_size
+                        let gy = baseline_y - g.bearing_y * font_size
+                        draw.push_quad(
+                            mut ctx,
+                            ui_im.rect(gx, gy, gw, gh),
+                            g.u0,
+                            g.v0,
+                            g.u1,
+                            g.v1,
+                            color,
+                            m.texture_id,
+                            ui_im.PIPELINE_SDF_TEXT,
+                            flags,
+                        )
+                    }
+                    pen_x = pen_x + adv_em * font_size
+                },
+                None => {
+                    let adv_em = if is_tab {
+                        tab_adv
+                    } else {
+                        0.5f32
+                    }
+                    pen_x = pen_x + adv_em * font_size
+                },
+            }
+            prev = cp
+            has_prev = true
+        }
+    }
 }
 
 /// Measures UTF-8 text in pixels using an SDF font metrics table.

@@ -53,6 +53,26 @@ pub type CrosshairConfig: codec {
     outline_color: ui_im.Color
 }
 
+/// Per-arm geometry for a crosshair arm (`length` and `thickness` must both be > 0 to draw).
+pub type CrosshairArm: codec {
+    length: f32,
+    gap: f32,
+    thickness: f32
+}
+
+/// Per-arm crosshair configuration allowing independent left/right/top/bottom arm geometry.
+pub type CrosshairArmsConfig: codec {
+    left: CrosshairArm,
+    right: CrosshairArm,
+    top: CrosshairArm,
+    bottom: CrosshairArm,
+    spread_px: f32,
+    dot_size: f32,
+    outline_px: f32,
+    color: ui_im.Color,
+    outline_color: ui_im.Color
+}
+
 pub type CompassMarker: codec {
     angle_rad: f32,
     color: ui_im.Color,
@@ -63,6 +83,19 @@ pub type MinimapMarker: codec {
     pos: math3d.Vec2,
     color: ui_im.Color,
     size: f32
+}
+
+/// Visual sizes and colors for `minimap_frame_styled`.
+pub type MinimapStyle: codec {
+    inset_px: f32,
+    border_width: f32,
+    player_size: f32,
+    heading_length: f32,
+    heading_thickness: f32,
+    bg_color: ui_im.Color,
+    border_color: ui_im.Color,
+    player_color: ui_im.Color,
+    heading_color: ui_im.Color
 }
 
 /// Raster map layer for `minimap_frame`: texture `id` drawn over the whole minimap
@@ -405,43 +438,206 @@ fn draw_scratch_text(mut ctx: ui_im.UiContext, x: f32, y: f32, scale: f32, color
     }
 }
 
-/// Renders a configurable 4-arm crosshair with optional center dot and outline.
-pub fn crosshair(mut ctx: ui_im.UiContext, center: math3d.Vec2, cfg: CrosshairConfig) {
-    let gap = cfg.gap + cfg.spread_px
-    let half_t = cfg.thickness * 0.5f32
-    let out = cfg.outline_px
-    let left_r = ui_im.rect(
-        center.x - gap - cfg.length,
-        center.y - half_t,
-        cfg.length,
-        cfg.thickness,
-    )
-    let right_r = ui_im.rect(center.x + gap, center.y - half_t, cfg.length, cfg.thickness)
-    let top_r = ui_im.rect(
-        center.x - half_t,
-        center.y - gap - cfg.length,
-        cfg.thickness,
-        cfg.length,
-    )
-    let bot_r = ui_im.rect(center.x - half_t, center.y + gap, cfg.thickness, cfg.length)
-    if float.gt(out, 0.0f32) {
-        draw.rect_filled(mut ctx, layout.inset_rect(left_r, -out), cfg.outline_color)
-        draw.rect_filled(mut ctx, layout.inset_rect(right_r, -out), cfg.outline_color)
-        draw.rect_filled(mut ctx, layout.inset_rect(top_r, -out), cfg.outline_color)
-        draw.rect_filled(mut ctx, layout.inset_rect(bot_r, -out), cfg.outline_color)
+fn is_finite_f32(v: f32) -> bool noalloc {
+    (float.to_bits32(v) & 0x7f800000u32) != 0x7f800000u32
+}
+
+fn nonneg_f32(v: f32) -> f32 noalloc {
+    if is_finite_f32(v) && float.gt(v, 0.0f32) {
+        v
+    } else {
+        0.0f32
     }
-    draw.rect_filled(mut ctx, left_r, cfg.color)
-    draw.rect_filled(mut ctx, right_r, cfg.color)
-    draw.rect_filled(mut ctx, top_r, cfg.color)
-    draw.rect_filled(mut ctx, bot_r, cfg.color)
-    if float.gt(cfg.dot_size, 0.0f32) {
+}
+
+/// Constructs a single crosshair arm with `length`, `gap`, and `thickness` in pixels.
+pub fn crosshair_arm(length: f32, gap: f32, thickness: f32) -> CrosshairArm noalloc {
+    CrosshairArm(length: length, gap: gap, thickness: thickness)
+}
+
+/// Returns `true` when `arm` has finite, strictly positive `length` and `thickness`.
+pub fn crosshair_arm_is_nonzero(arm: CrosshairArm) -> bool noalloc {
+    is_finite_f32(arm.length)
+        && is_finite_f32(arm.thickness)
+        && float.gt(arm.length, 0.0f32)
+        && float.gt(arm.thickness, 0.0f32)
+}
+
+/// Returns `true` when `cfg` has finite, strictly positive arm `length` and `thickness`.
+pub fn crosshair_has_arms(cfg: CrosshairConfig) -> bool noalloc {
+    is_finite_f32(cfg.length)
+        && is_finite_f32(cfg.thickness)
+        && float.gt(cfg.length, 0.0f32)
+        && float.gt(cfg.thickness, 0.0f32)
+}
+
+/// Expands a uniform `CrosshairConfig` into a per-arm `CrosshairArmsConfig`.
+pub fn crosshair_arms_uniform(cfg: CrosshairConfig) -> CrosshairArmsConfig noalloc {
+    let arm = crosshair_arm(cfg.length, cfg.gap, cfg.thickness)
+    CrosshairArmsConfig(
+        left: arm,
+        right: arm,
+        top: arm,
+        bottom: arm,
+        spread_px: cfg.spread_px,
+        dot_size: cfg.dot_size,
+        outline_px: cfg.outline_px,
+        color: cfg.color,
+        outline_color: cfg.outline_color,
+    )
+}
+
+/// Validates that a single crosshair arm has finite, strictly positive `length` and
+/// `thickness` and finite non-negative `gap`.
+pub fn validate_crosshair_arm(arm: CrosshairArm) -> Result[CrosshairArm, String] {
+    if !is_finite_f32(arm.length) || !float.gt(arm.length, 0.0f32) {
+        return Error("crosshair arm length must be finite and > 0")
+    }
+    if !is_finite_f32(arm.thickness) || !float.gt(arm.thickness, 0.0f32) {
+        return Error("crosshair arm thickness must be finite and > 0")
+    }
+    if !is_finite_f32(arm.gap) || float.lt(arm.gap, 0.0f32) {
+        return Error("crosshair arm gap must be finite and >= 0")
+    }
+    Ok(arm)
+}
+
+/// Validates that `cfg` specifies nonzero crosshair arms (`length > 0`, `thickness > 0`)
+/// and finite non-negative `gap`, `spread_px`, `dot_size`, and `outline_px`.
+pub fn validate_crosshair_arms(cfg: CrosshairConfig) -> Result[CrosshairConfig, String] {
+    let _ = validate_crosshair_arm(crosshair_arm(cfg.length, cfg.gap, cfg.thickness))?
+    if !is_finite_f32(cfg.spread_px) || float.lt(cfg.spread_px, 0.0f32) {
+        return Error("crosshair spread_px must be finite and >= 0")
+    }
+    if !is_finite_f32(cfg.dot_size) || float.lt(cfg.dot_size, 0.0f32) {
+        return Error("crosshair dot_size must be finite and >= 0")
+    }
+    if !is_finite_f32(cfg.outline_px) || float.lt(cfg.outline_px, 0.0f32) {
+        return Error("crosshair outline_px must be finite and >= 0")
+    }
+    Ok(cfg)
+}
+
+fn validate_optional_arm(arm: CrosshairArm) -> Result[bool, String] {
+    if !is_finite_f32(arm.length) || float.lt(arm.length, 0.0f32) {
+        return Error("crosshair arm length must be finite and >= 0")
+    }
+    if !is_finite_f32(arm.thickness) || float.lt(arm.thickness, 0.0f32) {
+        return Error("crosshair arm thickness must be finite and >= 0")
+    }
+    if !is_finite_f32(arm.gap) || float.lt(arm.gap, 0.0f32) {
+        return Error("crosshair arm gap must be finite and >= 0")
+    }
+    let has_len = float.gt(arm.length, 0.0f32)
+    let has_thick = float.gt(arm.thickness, 0.0f32)
+    if has_len != has_thick {
+        return Error("crosshair arm must have both length and thickness > 0 or both 0")
+    }
+    Ok(has_len)
+}
+
+/// Validates a per-arm crosshair configuration: all scalar fields must be finite and
+/// non-negative, each arm must be either disabled (`length == 0 && thickness == 0`) or
+/// strictly positive in both, and at least one arm must be nonzero.
+pub fn validate_crosshair_arms_config(
+    cfg: CrosshairArmsConfig,
+) -> Result[CrosshairArmsConfig, String] {
+    let l = validate_optional_arm(cfg.left)?
+    let r = validate_optional_arm(cfg.right)?
+    let t = validate_optional_arm(cfg.top)?
+    let b = validate_optional_arm(cfg.bottom)?
+    if !l && !r && !t && !b {
+        return Error("crosshair must have at least one nonzero arm")
+    }
+    if !is_finite_f32(cfg.spread_px) || float.lt(cfg.spread_px, 0.0f32) {
+        return Error("crosshair spread_px must be finite and >= 0")
+    }
+    if !is_finite_f32(cfg.dot_size) || float.lt(cfg.dot_size, 0.0f32) {
+        return Error("crosshair dot_size must be finite and >= 0")
+    }
+    if !is_finite_f32(cfg.outline_px) || float.lt(cfg.outline_px, 0.0f32) {
+        return Error("crosshair outline_px must be finite and >= 0")
+    }
+    Ok(cfg)
+}
+
+/// Renders a configurable per-arm crosshair with optional center dot and outline.
+/// Zero-length or zero-thickness arms emit neither fill nor outline quads.
+pub fn crosshair_arms(mut ctx: ui_im.UiContext, center: math3d.Vec2, cfg: CrosshairArmsConfig) {
+    let out = nonneg_f32(cfg.outline_px)
+    let has_out = float.gt(out, 0.0f32)
+    let has_left = crosshair_arm_is_nonzero(cfg.left)
+    let has_right = crosshair_arm_is_nonzero(cfg.right)
+    let has_top = crosshair_arm_is_nonzero(cfg.top)
+    let has_bottom = crosshair_arm_is_nonzero(cfg.bottom)
+    let left_gap = nonneg_f32(cfg.left.gap + cfg.spread_px)
+    let right_gap = nonneg_f32(cfg.right.gap + cfg.spread_px)
+    let top_gap = nonneg_f32(cfg.top.gap + cfg.spread_px)
+    let bot_gap = nonneg_f32(cfg.bottom.gap + cfg.spread_px)
+    let left_r = ui_im.rect(
+        center.x - left_gap - cfg.left.length,
+        center.y - cfg.left.thickness * 0.5f32,
+        cfg.left.length,
+        cfg.left.thickness,
+    )
+    let right_r = ui_im.rect(
+        center.x + right_gap,
+        center.y - cfg.right.thickness * 0.5f32,
+        cfg.right.length,
+        cfg.right.thickness,
+    )
+    let top_r = ui_im.rect(
+        center.x - cfg.top.thickness * 0.5f32,
+        center.y - top_gap - cfg.top.length,
+        cfg.top.thickness,
+        cfg.top.length,
+    )
+    let bot_r = ui_im.rect(
+        center.x - cfg.bottom.thickness * 0.5f32,
+        center.y + bot_gap,
+        cfg.bottom.thickness,
+        cfg.bottom.length,
+    )
+    if has_out {
+        if has_left {
+            draw.rect_filled(mut ctx, layout.inset_rect(left_r, -out), cfg.outline_color)
+        }
+        if has_right {
+            draw.rect_filled(mut ctx, layout.inset_rect(right_r, -out), cfg.outline_color)
+        }
+        if has_top {
+            draw.rect_filled(mut ctx, layout.inset_rect(top_r, -out), cfg.outline_color)
+        }
+        if has_bottom {
+            draw.rect_filled(mut ctx, layout.inset_rect(bot_r, -out), cfg.outline_color)
+        }
+    }
+    if has_left {
+        draw.rect_filled(mut ctx, left_r, cfg.color)
+    }
+    if has_right {
+        draw.rect_filled(mut ctx, right_r, cfg.color)
+    }
+    if has_top {
+        draw.rect_filled(mut ctx, top_r, cfg.color)
+    }
+    if has_bottom {
+        draw.rect_filled(mut ctx, bot_r, cfg.color)
+    }
+    if is_finite_f32(cfg.dot_size) && float.gt(cfg.dot_size, 0.0f32) {
         let half_d = cfg.dot_size * 0.5f32
         let dot_r = ui_im.rect(center.x - half_d, center.y - half_d, cfg.dot_size, cfg.dot_size)
-        if float.gt(out, 0.0f32) {
+        if has_out {
             draw.rect_filled(mut ctx, layout.inset_rect(dot_r, -out), cfg.outline_color)
         }
         draw.rect_filled(mut ctx, dot_r, cfg.color)
     }
+}
+
+/// Renders a configurable 4-arm crosshair with optional center dot and outline.
+/// When `cfg.length <= 0` or `cfg.thickness <= 0`, arms and arm outlines are skipped cleanly.
+pub fn crosshair(mut ctx: ui_im.UiContext, center: math3d.Vec2, cfg: CrosshairConfig) {
+    crosshair_arms(mut ctx, center, crosshair_arms_uniform(cfg))
 }
 
 fn wrap_angle_pi(a: f32) -> f32 noalloc {
@@ -534,13 +730,34 @@ pub fn compass(
     layout.pop_clip(mut ctx)
 }
 
-/// Renders a clipped minimap frame: background, an optional tinted map texture,
-/// caller vector `shapes`, caller markers, the player position + facing tick, and
-/// the border. Shapes and markers use coordinates mapped from `[world_min, world_max]`
-/// onto the minimap rect and are clipped to it.
-pub fn minimap_frame(
+/// Derives the default `MinimapStyle` from `theme`, matching `minimap_frame`.
+pub fn minimap_style_from_theme(theme: ui_im.Theme) -> MinimapStyle noalloc {
+    MinimapStyle(
+        inset_px: 2.0f32,
+        border_width: theme.border_width,
+        player_size: 6.0f32,
+        heading_length: 10.0f32,
+        heading_thickness: 2.0f32,
+        bg_color: theme.panel_bg,
+        border_color: theme.panel_border,
+        player_color: theme.accent,
+        heading_color: theme.text_primary,
+    )
+}
+
+/// Computes the clipped inner map well rectangle inside `frame_rect` for `style`.
+/// Negative or non-finite `inset_px` clamps to `0` so the well never escapes `frame_rect`.
+pub fn minimap_inner_rect(frame_rect: ui_im.Rect, style: MinimapStyle) -> ui_im.Rect noalloc {
+    layout.inset_rect(frame_rect, nonneg_f32(style.inset_px))
+}
+
+/// Renders a clipped minimap frame with caller-configured sizes and colors (`style`):
+/// background, optional tinted map texture, vector `shapes`, caller `markers`, optional
+/// player marker and heading vector, and optional border.
+pub fn minimap_frame_styled(
     mut ctx: ui_im.UiContext,
     frame_rect: ui_im.Rect,
+    style: MinimapStyle,
     texture: Option[MinimapTexture],
     shapes: List[MinimapShape],
     player_pos: math3d.Vec2,
@@ -549,9 +766,8 @@ pub fn minimap_frame(
     world_max: math3d.Vec2,
     markers: List[MinimapMarker],
 ) {
-    let theme = ctx.theme
-    draw.rect_filled(mut ctx, frame_rect, theme.panel_bg)
-    let inner = layout.inset_rect(frame_rect, 2.0f32)
+    draw.rect_filled(mut ctx, frame_rect, style.bg_color)
+    let inner = minimap_inner_rect(frame_rect, style)
     let _ = layout.push_clip(mut ctx, inner)
     match texture {
         Some(t) => draw.rect_textured(mut ctx, inner, 0.0f32, 0.0f32, 1.0f32, 1.0f32, t.tint, t.id),
@@ -629,18 +845,63 @@ pub fn minimap_frame(
     let pny = (player_pos.y - world_min.y) * inv_y
     let ppx = inner.x + pnx * inner.w
     let ppy = inner.y + pny * inner.h
-    draw.rect_filled(mut ctx, ui_im.rect(ppx - 3.0f32, ppy - 3.0f32, 6.0f32, 6.0f32), theme.accent)
-    let dir_x = std.float.sin_f32(player_heading_rad)
-    let dir_y = -std.float.cos_f32(player_heading_rad)
-    draw.line_segment(
-        mut ctx,
-        math3d.Vec2(x: ppx, y: ppy),
-        math3d.Vec2(x: ppx + dir_x * 10.0f32, y: ppy + dir_y * 10.0f32),
-        2.0f32,
-        theme.text_primary,
-    )
+    let player_sz = nonneg_f32(style.player_size)
+    if float.gt(player_sz, 0.0f32) {
+        let half_p = player_sz * 0.5f32
+        draw.rect_filled(
+            mut ctx,
+            ui_im.rect(ppx - half_p, ppy - half_p, player_sz, player_sz),
+            style.player_color,
+        )
+    }
+    let head_len = nonneg_f32(style.heading_length)
+    let head_thick = nonneg_f32(style.heading_thickness)
+    if float.gt(head_len, 0.0f32) && float.gt(head_thick, 0.0f32) {
+        let dir_x = std.float.sin_f32(player_heading_rad)
+        let dir_y = -std.float.cos_f32(player_heading_rad)
+        draw.line_segment(
+            mut ctx,
+            math3d.Vec2(x: ppx, y: ppy),
+            math3d.Vec2(x: ppx + dir_x * head_len, y: ppy + dir_y * head_len),
+            head_thick,
+            style.heading_color,
+        )
+    }
     layout.pop_clip(mut ctx)
-    draw.rect_stroke(mut ctx, frame_rect, theme.border_width, theme.panel_border)
+    let border_w = nonneg_f32(style.border_width)
+    if float.gt(border_w, 0.0f32) {
+        draw.rect_stroke(mut ctx, frame_rect, border_w, style.border_color)
+    }
+}
+
+/// Renders a clipped minimap frame using sizes and colors derived from `ctx.theme`:
+/// background, an optional tinted map texture, caller vector `shapes`, caller markers,
+/// the player position + facing tick, and the border. Shapes and markers use coordinates
+/// mapped from `[world_min, world_max]` onto the minimap rect and are clipped to it.
+pub fn minimap_frame(
+    mut ctx: ui_im.UiContext,
+    frame_rect: ui_im.Rect,
+    texture: Option[MinimapTexture],
+    shapes: List[MinimapShape],
+    player_pos: math3d.Vec2,
+    player_heading_rad: f32,
+    world_min: math3d.Vec2,
+    world_max: math3d.Vec2,
+    markers: List[MinimapMarker],
+) {
+    let style = minimap_style_from_theme(ctx.theme)
+    minimap_frame_styled(
+        mut ctx,
+        frame_rect,
+        style,
+        texture,
+        shapes,
+        player_pos,
+        player_heading_rad,
+        world_min,
+        world_max,
+        markers,
+    )
 }
 
 /// Renders an interactive scrollable settings menu over `items` (toggles, sliders,

@@ -4,12 +4,12 @@ Zero-allocation immediate-mode UI, HUD, and menu builder for Hirsel. Emits a fla
 
 ## Modules
 
-- `ui_im`: Core types (`Rect`, `Color`, `WidgetId`, `Anchor`, `InputState`, `Theme`, `DrawCommand`, `DrawList`, `UiContext`), stable 64-bit FNV-1a ID hashing, frame lifecycle (`begin_frame`, `end_frame`, `hit_test`, `clicked_widget`), and open-addressed persistent widget state.
-- `draw`: Packed binary draw-list encoder/decoder, exact axis-aligned scissor clipping with proportional UV interpolation, command batching, 2D primitives (`push_quad`, `rect_filled`, `rect_stroke`, `rect_textured`, `progress_bar`, `line_segment`, and the one-quad antialiased `ring` and `circle_filled`), and zero-allocation ASCII number formatters.
-- `font`: Signed-distance text (Chris Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007) with a documented binary metrics table codec, plus a built-in public-domain 8×8 ASCII bitmap font (`0x20..=0x7E`) and 128×64 RGBA8 atlas generator.
+- `ui_im`: Core types (`Rect`, `Color`, `WidgetId`, `Anchor`, `InputState`, `Theme`, `DrawCommand`, `DrawChannel`, `DrawList`, `UiContext`), stable 64-bit FNV-1a ID hashing, frame lifecycle (`begin_frame`, `end_frame`, `hit_test`, `clicked_widget`), and open-addressed persistent widget state.
+- `draw`: Packed binary draw-list encoder/decoder, exact axis-aligned scissor clipping with proportional UV interpolation, command batching, explicit layering draw channels (`reserve_channels`, `split_channels`, `set_channel`, `merge_channels`), 2D primitives (`push_quad`, `rect_filled`, `rect_stroke`, `rect_textured`, `progress_bar`, `line_segment`, and the one-quad antialiased `ring` and `circle_filled`), and zero-allocation ASCII number formatters.
+- `font`: Signed-distance text (Chris Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007) with documented binary metrics and kerning codecs (`SdfKernTable`, `SdfTextStyle`), deterministic pairwise kerning, tracking, and centered tabular digits (`measure_sdf_styled_bytes`, `draw_sdf_styled_bytes`), plus a built-in public-domain 8×8 ASCII bitmap font (`0x20..=0x7E`) and 128×64 RGBA8 atlas generator.
 - `layout`: Anchored rectangles, row/column containers, nested scissor clip stack, and persistent vertical scroll regions.
-- `widgets`: Labels (bitmap and SDF), panels, buttons, toggles, sliders, and virtualized row-range calculation.
-- `hud`: Generic HUD and menu builders — killfeed, squad list, sortable virtualized scoreboard for any caller-supplied row count, crosshair, compass, minimap frame, settings menu, and debug overlay with frame-time graphs. `hud.minimap_frame` takes an optional `MinimapTexture` (texture id and caller tint) and a list of vector `MinimapShape`s (`MinimapRect`, `MinimapLine`) in the markers' coordinates, which it maps onto the minimap rect and clips to it.
+- `widgets`: Labels (bitmap, SDF, and styled SDF), panels, buttons, toggles, sliders, and virtualized row-range calculation.
+- `hud`: Generic HUD and menu builders — killfeed, squad list, sortable virtualized scoreboard for any caller-supplied row count, uniform and per-arm crosshairs (`crosshair`, `crosshair_arms`, `validate_crosshair_arms`, `validate_crosshair_arms_config`) that skip zero-sized arms cleanly, compass, theme-derived and styled minimap frames (`minimap_frame`, `minimap_frame_styled`, `MinimapStyle`), settings menu, and debug overlay with frame-time graphs. `hud.minimap_frame` and `hud.minimap_frame_styled` take an optional `MinimapTexture` (texture id and caller tint) and a list of vector `MinimapShape`s (`MinimapRect`, `MinimapLine`) in the markers' coordinates, which they map onto the minimap rect and clip to it.
 
 ## Packed Draw-List Binary Format
 
@@ -66,6 +66,10 @@ Payload immediately following offset `32`:
 
 Consecutive quads sharing `(texture_id, pipeline_mode, clip)` are automatically coalesced into one draw command. Every emitted vertex is guaranteed to lie inside its command's scissor rectangle.
 
+### 4b. Draw Channels
+
+`draw.split_channels(mut ctx, count)` splits subsequent draw calls into `count` ordered layering channels (`0 .. count - 1`). Call `draw.set_channel(mut ctx, ch)` to route geometry to a specific channel (for example, drawing foreground content on channel `1` to measure its height, then drawing a content-sized background panel on channel `0`). `draw.merge_channels(mut ctx)` (also called automatically by `ui_im.end_frame`) merges all channels into `ctx.draw_list` in ascending channel order and coalesces compatible adjacent commands across channel boundaries. Call `draw.reserve_channels(mut ctx, max_channels, index_cap, cmd_cap)` before a frame loop to keep channel splitting and merging under `bound bytes 0`.
+
 ### 5. Ring quads (`pipeline_mode = 3`)
 
 `draw.ring(mut ctx, center, inner_r, outer_r, inner_color, outer_color)` emits one quad, the square `center ± (outer_r + 1)` clipped like `rect_filled`. Its `uv` is the vertex offset from `center` in pixels. Vertices 0 and 2 carry `inner_color` and `inner_r`, vertices 1 and 3 `outer_color` and `outer_r`. At a pixel centre's distance `d = length(uv)` the shader blends linearly from `inner_color` at `inner_r` to `outer_color` at `outer_r` in RGBA8 space, like interpolated vertex colours. It scales alpha by `clamp(0.5 + outer_r - d, 0, 1) * clamp(0.5 + d - inner_r, 0, 1)`, and the inner factor is 1 when `inner_r` is 0. `draw.circle_filled(mut ctx, center, r, color)` is `ring` with `inner_r = 0`. `hirsel.ai/gfx` 1.2.0 `shaders/ui_im.slang` implements the vertex and pixel stages, and `common.slang`'s `ui_ring` is the pixel function for UI fragment shaders that pair with its `vs_ui`.
@@ -104,6 +108,10 @@ Caller-supplied signed-distance font atlases follow Chris Green (SIGGRAPH 2007):
 | `28` | 4 | `f32` | `width` (em-units) |
 | `32` | 4 | `f32` | `height` (em-units) |
 | `36` | 4 | `f32` | `advance` (em-units) |
+
+### SDF Kerning Table (`"KRN1"`) & Tabular Digits
+
+`font.encode_kern_table` / `font.decode_kern_table` encode a 16-byte little-endian header (`magic = 0x314E524B` `"KRN1"`, `version = 1`, `pair_count`, `0`) followed by `pair_count` sorted 12-byte records (`left: u32`, `right: u32`, `delta_em: f32`). `font.decode_kern_pairs_packed16` also decodes compact 8-byte `(left << 16 | right): u32, delta_em: f32` tables. `font.measure_sdf_styled_bytes` and `font.draw_sdf_styled_bytes` apply pairwise kerning, em tracking, and optional `tabular_digits` (uniform ASCII digit `'0'..'9'` advance centered inside each digit's cell with digit kerning suppressed).
 
 ## Built-in 8×8 Bitmap Font Atlas
 

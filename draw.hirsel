@@ -56,37 +56,254 @@ pub fn make_vertex_flags(pipeline_mode: u32, sdf_px_range: f32) -> u32 noalloc {
     mode_bits | (capped << 16)
 }
 
-fn begin_or_extend_command(
-    mut dl: ui_im.DrawList,
+fn begin_or_extend_command_buffers(
+    mut commands: Bytes,
+    mut command_count: u32,
+    index_count: u32,
+    mut last_texture_id: u32,
+    mut last_pipeline_mode: u32,
+    mut last_clip: ui_im.Rect,
+    mut has_active_cmd: bool,
     texture_id: u32,
     pipeline_mode: u32,
     clip: ui_im.Rect,
     added_indices: u32,
 ) {
-    if dl.has_active_cmd
-        && dl.last_texture_id == texture_id
-        && dl.last_pipeline_mode == pipeline_mode
-        && rect_bits_eq(dl.last_clip, clip) {
-        let last_cmd: u64 = int.widen(dl.command_count - 1u32)
+    if has_active_cmd
+        && last_texture_id == texture_id
+        && last_pipeline_mode == pipeline_mode
+        && rect_bits_eq(last_clip, clip) {
+        let last_cmd: u64 = int.widen(command_count - 1u32)
         let cmd_off = last_cmd * ui_im.COMMAND_STRIDE
-        let old_count: u32 = list.word_le(dl.commands, cmd_off + 4)
-        list.set_word_le(mut dl.commands, cmd_off + 4, old_count + added_indices)
+        let old_count: u32 = list.word_le(commands, cmd_off + 4)
+        list.set_word_le(mut commands, cmd_off + 4, old_count + added_indices)
         return
     }
-    let first_index = dl.index_count
-    list.put_word_le(mut dl.commands, first_index)
-    list.put_word_le(mut dl.commands, added_indices)
-    list.put_word_le(mut dl.commands, texture_id)
-    list.put_word_le(mut dl.commands, pipeline_mode)
-    put_f32_le(mut dl.commands, clip.x)
-    put_f32_le(mut dl.commands, clip.y)
-    put_f32_le(mut dl.commands, clip.w)
-    put_f32_le(mut dl.commands, clip.h)
-    dl.command_count = dl.command_count + 1u32
-    dl.last_texture_id = texture_id
-    dl.last_pipeline_mode = pipeline_mode
-    dl.last_clip = clip
-    dl.has_active_cmd = true
+    list.put_word_le(mut commands, index_count)
+    list.put_word_le(mut commands, added_indices)
+    list.put_word_le(mut commands, texture_id)
+    list.put_word_le(mut commands, pipeline_mode)
+    put_f32_le(mut commands, clip.x)
+    put_f32_le(mut commands, clip.y)
+    put_f32_le(mut commands, clip.w)
+    put_f32_le(mut commands, clip.h)
+    command_count = command_count + 1u32
+    last_texture_id = texture_id
+    last_pipeline_mode = pipeline_mode
+    last_clip = clip
+    has_active_cmd = true
+}
+
+fn push_quad_indices(mut indices: Bytes, base: u32) {
+    list.put_word_le(mut indices, base)
+    list.put_word_le(mut indices, base + 1u32)
+    list.put_word_le(mut indices, base + 2u32)
+    list.put_word_le(mut indices, base)
+    list.put_word_le(mut indices, base + 2u32)
+    list.put_word_le(mut indices, base + 3u32)
+}
+
+fn new_draw_channel(index_cap: u64, cmd_cap: u64) -> ui_im.DrawChannel {
+    ui_im.DrawChannel(
+        indices: list.with_capacity(index_cap * ui_im.INDEX_STRIDE),
+        commands: list.with_capacity(cmd_cap * ui_im.COMMAND_STRIDE),
+        index_count: 0u32,
+        command_count: 0u32,
+        last_texture_id: 0u32,
+        last_pipeline_mode: 0u32,
+        last_clip: ui_im.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32),
+        has_active_cmd: false,
+    )
+}
+
+fn clear_channel(mut ch: ui_im.DrawChannel) {
+    list.clear(mut ch.indices)
+    list.clear(mut ch.commands)
+    ch.index_count = 0u32
+    ch.command_count = 0u32
+    ch.has_active_cmd = false
+}
+
+/// Preallocates `max_channels` draw channels so `split_channels`, `set_channel`,
+/// and `merge_channels` run with zero heap allocations inside a frame loop.
+pub fn reserve_channels(
+    mut ctx: ui_im.UiContext,
+    max_channels: u32,
+    index_cap_per_channel: u64,
+    cmd_cap_per_channel: u64,
+) {
+    let want: u64 = int.widen(max_channels)
+    if list.capacity(ctx.channels) < want {
+        list.reserve(mut ctx.channels, want - list.len(ctx.channels))
+    }
+    while list.len(ctx.channels) < want {
+        list.push(mut ctx.channels, new_draw_channel(index_cap_per_channel, cmd_cap_per_channel))
+    }
+    let idx_bytes = index_cap_per_channel * ui_im.INDEX_STRIDE
+    let cmd_bytes = cmd_cap_per_channel * ui_im.COMMAND_STRIDE
+    let mut i: u64 = 0
+    while i < want {
+        if list.capacity(ctx.channels[i].indices) < idx_bytes {
+            let rem = idx_bytes - list.len(ctx.channels[i].indices)
+            list.reserve(mut ctx.channels[i].indices, rem)
+        }
+        if list.capacity(ctx.channels[i].commands) < cmd_bytes {
+            let rem = cmd_bytes - list.len(ctx.channels[i].commands)
+            list.reserve(mut ctx.channels[i].commands, rem)
+        }
+        i = i + 1
+    }
+}
+
+/// Splits subsequent draw calls into `count` ordered layering channels (`0 .. count - 1`).
+/// Channels merge into `ctx.draw_list` in ascending order on `merge_channels` (or
+/// automatically on `end_frame`), enabling foreground-first layout with deferred backgrounds.
+/// Any prior active split is merged first. Passing `count <= 1` leaves drawing unsplit.
+pub fn split_channels(mut ctx: ui_im.UiContext, count: u32) {
+    if ctx.channel_count > 0u32 {
+        merge_channels(mut ctx)
+    }
+    if count <= 1u32 {
+        ctx.channel_count = 0u32
+        ctx.active_channel = 0u32
+        return
+    }
+    let want: u64 = int.widen(count)
+    while list.len(ctx.channels) < want {
+        list.push(mut ctx.channels, new_draw_channel(256, 32))
+    }
+    let mut i: u64 = 0
+    while i < want {
+        clear_channel(mut ctx.channels[i])
+        i = i + 1
+    }
+    ctx.channel_count = count
+    ctx.active_channel = 0u32
+}
+
+/// Selects the active draw channel (`0 .. channel_count - 1`) while channels are split.
+/// Clamps out-of-range channel indices to `channel_count - 1`; no-op when unsplit.
+pub fn set_channel(mut ctx: ui_im.UiContext, channel: u32) noalloc {
+    if ctx.channel_count == 0u32 {
+        ctx.active_channel = 0u32
+        return
+    }
+    if channel >= ctx.channel_count {
+        ctx.active_channel = ctx.channel_count - 1u32
+    } else {
+        ctx.active_channel = channel
+    }
+}
+
+/// Returns the number of active draw channels (`1` when unsplit).
+pub fn channel_count(ctx: ui_im.UiContext) -> u32 noalloc {
+    if ctx.channel_count == 0u32 {
+        1u32
+    } else {
+        ctx.channel_count
+    }
+}
+
+/// Returns the active draw channel index (`0` when unsplit).
+pub fn current_channel(ctx: ui_im.UiContext) -> u32 noalloc {
+    if ctx.channel_count == 0u32 {
+        0u32
+    } else {
+        ctx.active_channel
+    }
+}
+
+fn begin_or_extend_draw_list(
+    mut dl: ui_im.DrawList,
+    first_index: u32,
+    texture_id: u32,
+    pipeline_mode: u32,
+    clip: ui_im.Rect,
+    added_indices: u32,
+) {
+    begin_or_extend_command_buffers(
+        mut dl.commands,
+        mut dl.command_count,
+        first_index,
+        mut dl.last_texture_id,
+        mut dl.last_pipeline_mode,
+        mut dl.last_clip,
+        mut dl.has_active_cmd,
+        texture_id,
+        pipeline_mode,
+        clip,
+        added_indices,
+    )
+}
+
+fn emit_channel_quad(
+    mut ch: ui_im.DrawChannel,
+    texture_id: u32,
+    pipeline_mode: u32,
+    clip: ui_im.Rect,
+    base: u32,
+) {
+    begin_or_extend_command_buffers(
+        mut ch.commands,
+        mut ch.command_count,
+        ch.index_count,
+        mut ch.last_texture_id,
+        mut ch.last_pipeline_mode,
+        mut ch.last_clip,
+        mut ch.has_active_cmd,
+        texture_id,
+        pipeline_mode,
+        clip,
+        6u32,
+    )
+    push_quad_indices(mut ch.indices, base)
+    ch.index_count = ch.index_count + 6u32
+}
+
+/// Merges all split draw channels in ascending order (`0 .. channel_count - 1`) into
+/// `ctx.draw_list`, coalescing adjacent compatible commands across channel boundaries.
+pub fn merge_channels(mut ctx: ui_im.UiContext) {
+    if ctx.channel_count == 0u32 {
+        return
+    }
+    let count: u64 = int.widen(ctx.channel_count)
+    let mut c: u64 = 0
+    while c < count {
+        let ch_idx_count = ctx.channels[c].index_count
+        let ch_cmd_count: u64 = int.widen(ctx.channels[c].command_count)
+        if ch_cmd_count > 0u64 {
+            let base_index = ctx.draw_list.index_count
+            list.append(mut ctx.draw_list.indices, ctx.channels[c].indices)
+            ctx.draw_list.index_count = base_index + ch_idx_count
+            let mut ci: u64 = 0
+            while ci < ch_cmd_count {
+                let off = ci * ui_im.COMMAND_STRIDE
+                let first_index: u32 = list.word_le(ctx.channels[c].commands, off)
+                let idx_count: u32 = list.word_le(ctx.channels[c].commands, off + 4)
+                let tex_id: u32 = list.word_le(ctx.channels[c].commands, off + 8)
+                let mode: u32 = list.word_le(ctx.channels[c].commands, off + 12)
+                let clip = ui_im.rect(
+                    read_f32_le(ctx.channels[c].commands, off + 16),
+                    read_f32_le(ctx.channels[c].commands, off + 20),
+                    read_f32_le(ctx.channels[c].commands, off + 24),
+                    read_f32_le(ctx.channels[c].commands, off + 28),
+                )
+                begin_or_extend_draw_list(
+                    mut ctx.draw_list,
+                    base_index + first_index,
+                    tex_id,
+                    mode,
+                    clip,
+                    idx_count,
+                )
+                ci = ci + 1
+            }
+        }
+        clear_channel(mut ctx.channels[c])
+        c = c + 1
+    }
+    ctx.channel_count = 0u32
+    ctx.active_channel = 0u32
 }
 
 fn push_vertex(mut dl: ui_im.DrawList, x: f32, y: f32, u: f32, v: f32, rgba: u32, flags: u32) {
@@ -98,15 +315,29 @@ fn push_vertex(mut dl: ui_im.DrawList, x: f32, y: f32, u: f32, v: f32, rgba: u32
     list.put_word_le(mut dl.vertices, flags)
 }
 
-fn finish_quad(mut dl: ui_im.DrawList, base: u32) {
-    list.put_word_le(mut dl.indices, base)
-    list.put_word_le(mut dl.indices, base + 1u32)
-    list.put_word_le(mut dl.indices, base + 2u32)
-    list.put_word_le(mut dl.indices, base)
-    list.put_word_le(mut dl.indices, base + 2u32)
-    list.put_word_le(mut dl.indices, base + 3u32)
-    dl.vertex_count = base + 4u32
-    dl.index_count = dl.index_count + 6u32
+fn emit_quad_command_and_indices(
+    mut ctx: ui_im.UiContext,
+    texture_id: u32,
+    pipeline_mode: u32,
+    clip: ui_im.Rect,
+    base: u32,
+) {
+    ctx.draw_list.vertex_count = base + 4u32
+    if ctx.channel_count == 0u32 {
+        begin_or_extend_draw_list(
+            mut ctx.draw_list,
+            ctx.draw_list.index_count,
+            texture_id,
+            pipeline_mode,
+            clip,
+            6u32,
+        )
+        push_quad_indices(mut ctx.draw_list.indices, base)
+        ctx.draw_list.index_count = ctx.draw_list.index_count + 6u32
+    } else {
+        let ch_idx: u64 = int.widen(ctx.active_channel)
+        emit_channel_quad(mut ctx.channels[ch_idx], texture_id, pipeline_mode, clip, base)
+    }
 }
 
 /// Emits one axis-aligned quad clipped strictly against the active scissor
@@ -147,12 +378,11 @@ pub fn push_quad(
     let x1 = clipped.x + clipped.w
     let y1 = clipped.y + clipped.h
     let base = ctx.draw_list.vertex_count
-    begin_or_extend_command(mut ctx.draw_list, texture_id, pipeline_mode, clip, 6u32)
     push_vertex(mut ctx.draw_list, x0, y0, cu0, cv0, color.rgba, flags)
     push_vertex(mut ctx.draw_list, x1, y0, cu1, cv0, color.rgba, flags)
     push_vertex(mut ctx.draw_list, x1, y1, cu1, cv1, color.rgba, flags)
     push_vertex(mut ctx.draw_list, x0, y1, cu0, cv1, color.rgba, flags)
-    finish_quad(mut ctx.draw_list, base)
+    emit_quad_command_and_indices(mut ctx, texture_id, pipeline_mode, clip, base)
 }
 
 /// Emits a solid-colored axis-aligned rectangle clipped to the active scissor rect.
@@ -288,18 +518,11 @@ pub fn line_segment(
     let p3x = clamp(a.x - nx, cx0, cx1)
     let p3y = clamp(a.y - ny, cy0, cy1)
     let base = ctx.draw_list.vertex_count
-    begin_or_extend_command(
-        mut ctx.draw_list,
-        ui_im.TEXTURE_SOLID,
-        ui_im.PIPELINE_SOLID,
-        clip,
-        6u32,
-    )
     push_vertex(mut ctx.draw_list, p0x, p0y, 0.0f32, 0.0f32, color.rgba, 0u32)
     push_vertex(mut ctx.draw_list, p1x, p1y, 1.0f32, 0.0f32, color.rgba, 0u32)
     push_vertex(mut ctx.draw_list, p2x, p2y, 1.0f32, 1.0f32, color.rgba, 0u32)
     push_vertex(mut ctx.draw_list, p3x, p3y, 0.0f32, 1.0f32, color.rgba, 0u32)
-    finish_quad(mut ctx.draw_list, base)
+    emit_quad_command_and_indices(mut ctx, ui_im.TEXTURE_SOLID, ui_im.PIPELINE_SOLID, clip, base)
 }
 
 /// Ring vertex flags: `PIPELINE_RING` in bits 0..1 and `radius` as `f32` bits 2..31.
@@ -345,12 +568,11 @@ pub fn ring(
     let fi = ring_flags(inner)
     let fo = ring_flags(outer_r)
     let base = ctx.draw_list.vertex_count
-    begin_or_extend_command(mut ctx.draw_list, ui_im.TEXTURE_SOLID, ui_im.PIPELINE_RING, clip, 6u32)
     push_vertex(mut ctx.draw_list, x0, y0, x0 - center.x, y0 - center.y, inner_color.rgba, fi)
     push_vertex(mut ctx.draw_list, x1, y0, x1 - center.x, y0 - center.y, outer_color.rgba, fo)
     push_vertex(mut ctx.draw_list, x1, y1, x1 - center.x, y1 - center.y, inner_color.rgba, fi)
     push_vertex(mut ctx.draw_list, x0, y1, x0 - center.x, y1 - center.y, outer_color.rgba, fo)
-    finish_quad(mut ctx.draw_list, base)
+    emit_quad_command_and_indices(mut ctx, ui_im.TEXTURE_SOLID, ui_im.PIPELINE_RING, clip, base)
 }
 
 /// Emits an antialiased filled disc of radius `r`: `ring` with `inner_r = 0`.

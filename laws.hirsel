@@ -1303,3 +1303,604 @@ fn ring_emits_one_clipped_quad_with_centre_offsets() -> Result[(), String] {
     )
     Ok(())
 }
+
+fn build_kern_test_font() -> font.SdfFontMetrics {
+    // Sorted ascending by codepoint: '0'(48), '1'(49), '7'(55), '8'(56), 'A'(65), 'V'(86).
+    let mut glyphs: List[font.SdfGlyph] = list.with_capacity(6)
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 48u32,
+            u0: 0.0f32,
+            v0: 0.0f32,
+            u1: 0.1f32,
+            v1: 0.1f32,
+            bearing_x: 0.04f32,
+            bearing_y: 0.72f32,
+            width: 0.54f32,
+            height: 0.72f32,
+            advance: 0.62f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 49u32,
+            u0: 0.1f32,
+            v0: 0.0f32,
+            u1: 0.2f32,
+            v1: 0.1f32,
+            bearing_x: 0.05f32,
+            bearing_y: 0.72f32,
+            width: 0.28f32,
+            height: 0.72f32,
+            advance: 0.38f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 55u32,
+            u0: 0.2f32,
+            v0: 0.0f32,
+            u1: 0.3f32,
+            v1: 0.1f32,
+            bearing_x: 0.04f32,
+            bearing_y: 0.72f32,
+            width: 0.48f32,
+            height: 0.72f32,
+            advance: 0.56f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 56u32,
+            u0: 0.3f32,
+            v0: 0.0f32,
+            u1: 0.4f32,
+            v1: 0.1f32,
+            bearing_x: 0.04f32,
+            bearing_y: 0.72f32,
+            width: 0.58f32,
+            height: 0.72f32,
+            advance: 0.66f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 65u32,
+            u0: 0.4f32,
+            v0: 0.0f32,
+            u1: 0.5f32,
+            v1: 0.1f32,
+            bearing_x: 0.02f32,
+            bearing_y: 0.75f32,
+            width: 0.66f32,
+            height: 0.75f32,
+            advance: 0.70f32,
+        ),
+    )
+    list.push(
+        mut glyphs,
+        font.SdfGlyph(
+            codepoint: 86u32,
+            u0: 0.5f32,
+            v0: 0.0f32,
+            u1: 0.6f32,
+            v1: 0.1f32,
+            bearing_x: 0.02f32,
+            bearing_y: 0.75f32,
+            width: 0.66f32,
+            height: 0.75f32,
+            advance: 0.70f32,
+        ),
+    )
+    font.SdfFontMetrics(
+        texture_id: 5u32,
+        atlas_width: 512.0f32,
+        atlas_height: 512.0f32,
+        em_size: 48.0f32,
+        line_height: 1.2f32,
+        ascent: 0.85f32,
+        descent: 0.2f32,
+        distance_range: 8.0f32,
+        glyphs: take glyphs,
+    )
+}
+
+/// bug: SDF pair kerning fails to sort or roundtrip, leaks across newlines, disagrees
+///      between measurement and glyph placement, or tabular digits jitter in width or
+///      shift off-center when proportional digit advances or digit kerning pairs exist.
+/// oracle: Hand-derived advances and quad positions at font_size = 20:
+///         - 'A'(0.70) + kern('A','V'=-0.08) + 'V'(0.70) = 1.32 em = 26.4 px;
+///           with tracking 0.02 em -> 1.34 em = 26.8 px.
+///         - Tabular digit advance = max(0.62, 0.38, 0.56, 0.66) = 0.66 em:
+///           "111", "888", and "170" all measure 3 * 0.66 * 20 = 39.6 px even though
+///           kern('1','7') = -0.05 exists.
+///         - '1' centers inside its 0.66 em cell by (0.66 - 0.38) * 0.5 = 0.14 em, so at
+///           origin x = 10 its left edge is 10 + (0.05 + 0.14) * 20 = 13.8 px.
+///         - "AV17" in tabular mode keeps kern('A','V') = -0.08 while suppressing digit kern.
+@test
+pub fn sdf_kerning_codec_layout_and_tabular_digits() -> Result[(), String] {
+    let m = build_kern_test_font()
+    // Supply unsorted pairs with a duplicate ('A','V') so last-wins and sorting are tested.
+    let mut raw_pairs: List[font.SdfKernPair] = list.with_capacity(4)
+    list.push(mut raw_pairs, font.SdfKernPair(left: 65u32, right: 86u32, delta_em: -0.02f32))
+    list.push(mut raw_pairs, font.SdfKernPair(left: 49u32, right: 55u32, delta_em: -0.05f32))
+    list.push(mut raw_pairs, font.SdfKernPair(left: 86u32, right: 65u32, delta_em: -0.06f32))
+    list.push(mut raw_pairs, font.SdfKernPair(left: 65u32, right: 86u32, delta_em: -0.08f32))
+    let kt = font.new_kern_table(raw_pairs)
+    assert(list.len(kt.pairs) == 3)
+    assert(near(font.lookup_kern_em(kt, 65u32, 86u32), -0.08f32))
+    assert(near(font.lookup_kern_em(kt, 86u32, 65u32), -0.06f32))
+    assert(near(font.lookup_kern_em(kt, 49u32, 55u32), -0.05f32))
+    assert(float.eq(font.lookup_kern_em(kt, 65u32, 65u32), 0.0f32))
+    // KRN1 binary codec roundtrip + bad-input rejection.
+    let mut enc: Bytes = list.new()
+    font.encode_kern_table(mut enc, kt)
+    assert(list.len(enc) == 16 + 3 * 12)
+    let dec = match font.decode_kern_table(enc) {
+        Ok(t) => t,
+        Error(e) => return Error(e),
+    }
+    assert(near(font.lookup_kern_em(dec, 65u32, 86u32), -0.08f32))
+    assert(near(font.lookup_kern_em(dec, 49u32, 55u32), -0.05f32))
+    assert(
+        match font.decode_kern_table(b"BAD!") {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    // Packed-16 8-byte kerning codec roundtrip + alignment check.
+    let mut p16: Bytes = list.new()
+    list.put_word_le(mut p16, (65u32 << 16) | 86u32)
+    list.put_word_le(mut p16, float.to_bits32(-0.08f32))
+    list.put_word_le(mut p16, (49u32 << 16) | 55u32)
+    list.put_word_le(mut p16, float.to_bits32(-0.05f32))
+    let dec16 = match font.decode_kern_pairs_packed16(p16) {
+        Ok(t) => t,
+        Error(e) => return Error(e),
+    }
+    assert(near(font.lookup_kern_em(dec16, 65u32, 86u32), -0.08f32))
+    assert(near(font.lookup_kern_em(dec16, 49u32, 55u32), -0.05f32))
+    assert(
+        match font.decode_kern_pairs_packed16(b"12345") {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    // Kerning + tracking measurement & multiline kerning reset.
+    let mut st = font.sdf_text_style(20.0f32)
+    let av = make_ascii_bytes("AV")
+    let av_nl = make_ascii_bytes("A\nV")
+    assert(near(font.measure_sdf_styled_bytes(m, dec, st, av).x, 26.4f32))
+    // Across newline, 'A' and 'V' do NOT kern: max line width is 0.70 * 20 = 14.0 px.
+    let nl_sz = font.measure_sdf_styled_bytes(m, dec, st, av_nl)
+    assert(near(nl_sz.x, 14.0f32) && near(nl_sz.y, 48.0f32))
+    st.tracking_em = 0.02f32
+    assert(near(font.measure_sdf_styled_bytes(m, dec, st, av).x, 26.8f32))
+    // Disabled kerning matches legacy measure_sdf_bytes.
+    let plain = font.SdfTextStyle(
+        font_size: 20.0f32,
+        tracking_em: 0.0f32,
+        use_kerning: false,
+        tabular_digits: false,
+        tabular_advance_em: 0.0f32,
+    )
+    assert(near(
+        font.measure_sdf_styled_bytes(m, dec, plain, av).x,
+        font.measure_sdf_bytes(m, av, 20.0f32).x,
+    ))
+    // Tabular digits: uniform cell width regardless of digit glyph advances or digit kerns.
+    assert(near(font.sdf_tabular_digit_advance(m), 0.66f32))
+    let tab = font.sdf_tabular_style(20.0f32)
+    let w_111 = font.measure_sdf_styled_bytes(m, dec, tab, make_ascii_bytes("111")).x
+    let w_888 = font.measure_sdf_styled_bytes(m, dec, tab, make_ascii_bytes("888")).x
+    let w_170 = font.measure_sdf_styled_bytes(m, dec, tab, make_ascii_bytes("170")).x
+    assert(near(w_111, 39.6f32) && near(w_888, 39.6f32) && near(w_170, 39.6f32))
+    // Mixed "AV17": 'A'+'V' kerns (-0.08), 'V'+'1' and '1'+'7' do not kern, digits use 0.66 em.
+    // Total = (0.70 - 0.08 + 0.70 + 0.66 + 0.66) * 20 = 2.64 * 20 = 52.8 px.
+    let av17 = make_ascii_bytes("AV17")
+    assert(near(font.measure_sdf_styled_bytes(m, dec, tab, av17).x, 52.8f32))
+    // Explicit tabular advance override (0.80 em): "17" -> 2 * 0.80 * 20 = 32.0 px.
+    let mut tab_custom = font.sdf_tabular_style(20.0f32)
+    tab_custom.tabular_advance_em = 0.80f32
+    assert(near(
+        font.measure_sdf_styled_bytes(m, dec, tab_custom, make_ascii_bytes("17")).x,
+        32.0f32,
+    ))
+    // Draw layout verification + zero allocation under `bound bytes 0`.
+    let mut ctx = ui_im.new_context(256, 384, 32, 16, 16)
+    let inp = ui_im.empty_input()
+    let white = ui_im.color_rgba(255, 255, 255, 255)
+    let d17 = make_ascii_bytes("17")
+    let res = bound bytes 0 {
+        ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+        font.draw_sdf_styled_bytes(mut ctx, m, dec, tab, d17, 10.0f32, 20.0f32, white)
+        font.draw_sdf_styled_bytes(mut ctx, m, dec, tab, av17, 100.0f32, 20.0f32, white)
+        ui_im.end_frame(mut ctx)
+        ctx.draw_list.vertex_count
+    }
+    match res {
+        Ok(vc) => {
+            // 2 glyphs ("17") + 4 glyphs ("AV17") = 6 quads = 24 vertices.
+            assert(vc == 24u32)
+        },
+        Error(_) => return Error("styled SDF draw allocated under bound bytes 0"),
+    }
+    // '1' in "17" at x=10: cell_off = (0.66 - 0.38)*0.5 = 0.14; gx = 10 + (0.05 + 0.14)*20 = 13.8.
+    let p_1 = draw.read_vertex_pos(ctx.draw_list, 0)
+    // '7' in "17" at pen = 10 + 0.66*20 = 23.2: cell_off = (0.66 - 0.56)*0.5 = 0.05;
+    // gx = 23.2 + (0.04 + 0.05)*20 = 25.0.
+    let p_7 = draw.read_vertex_pos(ctx.draw_list, 4)
+    // 'V' in "AV17" at x=100: pen = 100 + (0.70 - 0.08)*20 = 112.4; gx = 112.4 + 0.02*20 = 112.8.
+    let p_v = draw.read_vertex_pos(ctx.draw_list, 12)
+    assert(near(p_1.x, 13.8f32) && near(p_7.x, 25.0f32) && near(p_v.x, 112.8f32))
+    Ok(())
+}
+
+/// bug: Draw channels emit quads in submission order instead of channel order, corrupt
+///      indices when coalescing across channel boundaries, drop unmerged channels on
+///      `end_frame`, or allocate heap memory per frame after `reserve_channels`.
+/// oracle: Emit distinct colors on pre-split, channels 2 -> 1 -> 0 (foreground first,
+///         deferred background last), and post-split; walk every command and its indexed
+///         quads in final draw order and assert exact color order, coalesced command counts,
+///         auto-merge on `end_frame`, and `bound bytes 0`.
+@test
+pub fn draw_channels_ordering_coalescing_and_zero_alloc() -> Result[(), String] {
+    let c_pre = ui_im.color_rgba(10, 20, 30, 255)
+    let c_ch0 = ui_im.color_rgba(40, 50, 60, 255)
+    let c_ch1 = ui_im.color_rgba(70, 80, 90, 255)
+    let c_ch2 = ui_im.color_rgba(100, 110, 120, 255)
+    let c_post = ui_im.color_rgba(130, 140, 150, 255)
+    let mut ctx = ui_im.new_context(512, 768, 64, 16, 16)
+    draw.reserve_channels(mut ctx, 4u32, 128, 16)
+    let inp = ui_im.empty_input()
+    let run_res = bound bytes 0 {
+        ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+        assert(draw.channel_count(ctx) == 1u32 && draw.current_channel(ctx) == 0u32)
+        draw.rect_filled(mut ctx, ui_im.rect(0.0f32, 0.0f32, 20.0f32, 20.0f32), c_pre)
+        draw.split_channels(mut ctx, 3u32)
+        assert(draw.channel_count(ctx) == 3u32 && draw.current_channel(ctx) == 0u32)
+        // Out-of-range channel clamps to highest channel (2).
+        draw.set_channel(mut ctx, 99u32)
+        assert(draw.current_channel(ctx) == 2u32)
+        draw.rect_filled(mut ctx, ui_im.rect(30.0f32, 30.0f32, 20.0f32, 20.0f32), c_ch2)
+        // Draw textured quad on channel 1 (separate texture_id = 7 -> distinct draw command).
+        draw.set_channel(mut ctx, 1u32)
+        assert(draw.current_channel(ctx) == 1u32)
+        draw.rect_textured(
+            mut ctx,
+            ui_im.rect(20.0f32, 20.0f32, 20.0f32, 20.0f32),
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            1.0f32,
+            c_ch1,
+            7u32,
+        )
+        // Draw deferred background on channel 0 AFTER channels 2 and 1.
+        draw.set_channel(mut ctx, 0u32)
+        draw.rect_filled(mut ctx, ui_im.rect(10.0f32, 10.0f32, 40.0f32, 40.0f32), c_ch0)
+        draw.merge_channels(mut ctx)
+        assert(draw.channel_count(ctx) == 1u32 && draw.current_channel(ctx) == 0u32)
+        draw.rect_filled(mut ctx, ui_im.rect(60.0f32, 60.0f32, 20.0f32, 20.0f32), c_post)
+        ui_im.end_frame(mut ctx)
+        ctx.draw_list.command_count
+    }
+    let cmd_n = match run_res {
+        Ok(n) => n,
+        Error(_) => return Error("draw channel frame allocated under bound bytes 0"),
+    }
+    // Expected coalesced commands:
+    // cmd 0: pre + ch0 (both TEXTURE_SOLID, 12 indices)
+    // cmd 1: ch1 (texture_id 7, 6 indices)
+    // cmd 2: ch2 + post (both TEXTURE_SOLID, 12 indices)
+    assert(
+        cmd_n == 3u32 && ctx.draw_list.index_count == 30u32 && ctx.draw_list.vertex_count == 20u32,
+    )
+    let cmd0 = draw.read_command(ctx.draw_list, 0)
+    let cmd1 = draw.read_command(ctx.draw_list, 1)
+    let cmd2 = draw.read_command(ctx.draw_list, 2)
+    assert(cmd0.first_index == 0u32 && cmd0.index_count == 12u32 && cmd0.texture_id == 0u32)
+    assert(cmd1.first_index == 12u32 && cmd1.index_count == 6u32 && cmd1.texture_id == 7u32)
+    assert(cmd2.first_index == 18u32 && cmd2.index_count == 12u32 && cmd2.texture_id == 0u32)
+    // Check exact painter's order of the 5 quads via indexed vertices.
+    let q0_col = draw.read_vertex_color(ctx.draw_list, int.widen(draw.read_index(ctx.draw_list, 0)))
+    let q1_col = draw.read_vertex_color(ctx.draw_list, int.widen(draw.read_index(ctx.draw_list, 6)))
+    let q2_col = draw.read_vertex_color(
+        ctx.draw_list,
+        int.widen(draw.read_index(ctx.draw_list, 12)),
+    )
+    let q3_col = draw.read_vertex_color(
+        ctx.draw_list,
+        int.widen(draw.read_index(ctx.draw_list, 18)),
+    )
+    let q4_col = draw.read_vertex_color(
+        ctx.draw_list,
+        int.widen(draw.read_index(ctx.draw_list, 24)),
+    )
+    assert(
+        q0_col.rgba == c_pre.rgba
+            && q1_col.rgba == c_ch0.rgba
+            && q2_col.rgba == c_ch1.rgba
+            && q3_col.rgba == c_ch2.rgba
+            && q4_col.rgba == c_post.rgba,
+    )
+    // Unmerged channels are automatically merged by `end_frame` in ascending channel order.
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    draw.split_channels(mut ctx, 2u32)
+    draw.set_channel(mut ctx, 1u32)
+    draw.rect_filled(mut ctx, ui_im.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32), c_ch1)
+    draw.set_channel(mut ctx, 0u32)
+    draw.rect_filled(mut ctx, ui_im.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32), c_ch0)
+    ui_im.end_frame(mut ctx)
+    assert(draw.channel_count(ctx) == 1u32 && ctx.draw_list.index_count == 12u32)
+    assert(
+        draw.read_vertex_color(ctx.draw_list, int.widen(draw.read_index(ctx.draw_list, 0))).rgba
+            == c_ch0.rgba,
+    )
+    assert(
+        draw.read_vertex_color(ctx.draw_list, int.widen(draw.read_index(ctx.draw_list, 6))).rgba
+            == c_ch1.rgba,
+    )
+    Ok(())
+}
+
+/// bug: `hud.crosshair` emits phantom outline quads for zero-length or zero-thickness arms,
+///      per-arm crosshair geometry ignores independent length/gap/thickness, or nonzero arm
+///      validators accept zero/negative/non-finite dimensions.
+/// oracle: Hand-derived vertex counts and quad coordinates for dot-only, empty, and T-shape
+///         asymmetric crosshairs, plus validation acceptance/rejection matrix.
+@test
+pub fn crosshair_nonzero_arms_validation_and_dot_only() -> Result[(), String] {
+    let fg = ui_im.color_rgba(240, 240, 240, 255)
+    let bg = ui_im.color_rgba(20, 20, 20, 255)
+    let center = math3d.Vec2(x: 320.0f32, y: 240.0f32)
+    let mut ctx = ui_im.new_context(256, 384, 32, 16, 16)
+    let inp = ui_im.empty_input()
+    // 1. Dot-only crosshair (length = 0, outline = 1, dot = 4): MUST emit ONLY 2 quads (8 verts).
+    let dot_only = hud.CrosshairConfig(
+        gap: 4.0f32,
+        length: 0.0f32,
+        thickness: 2.0f32,
+        spread_px: 3.0f32,
+        dot_size: 4.0f32,
+        outline_px: 1.0f32,
+        color: fg,
+        outline_color: bg,
+    )
+    assert(!hud.crosshair_has_arms(dot_only))
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    hud.crosshair(mut ctx, center, dot_only)
+    ui_im.end_frame(mut ctx)
+    assert(ctx.draw_list.vertex_count == 8u32 && ctx.draw_list.index_count == 12u32)
+    // Dot outline: [317, 323] x [237, 243]; dot fill: [318, 322] x [238, 242].
+    check_vertex(ctx.draw_list, 0, 317.0f32, 237.0f32, bg)?
+    check_vertex(ctx.draw_list, 2, 323.0f32, 243.0f32, bg)?
+    check_vertex(ctx.draw_list, 4, 318.0f32, 238.0f32, fg)?
+    check_vertex(ctx.draw_list, 6, 322.0f32, 242.0f32, fg)?
+    // 2. Zero arms + zero dot emits 0 vertices even with outline_px > 0.
+    let empty_cfg = hud.CrosshairConfig(
+        gap: 4.0f32,
+        length: 0.0f32,
+        thickness: 0.0f32,
+        spread_px: 0.0f32,
+        dot_size: 0.0f32,
+        outline_px: 2.0f32,
+        color: fg,
+        outline_color: bg,
+    )
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    hud.crosshair(mut ctx, center, empty_cfg)
+    ui_im.end_frame(mut ctx)
+    assert(ctx.draw_list.vertex_count == 0u32)
+    // 3. T-shape asymmetric crosshair: left (len 10, gap 4, thick 2), right (len 12, gap 6, thick 2),
+    //    top disabled (0, 0, 0), bottom (len 14, gap 5, thick 4), spread 2, outline 1, no dot.
+    //    3 active arms * (outline + fill) = 6 quads = 24 vertices.
+    let t_cfg = hud.CrosshairArmsConfig(
+        left: hud.crosshair_arm(10.0f32, 4.0f32, 2.0f32),
+        right: hud.crosshair_arm(12.0f32, 6.0f32, 2.0f32),
+        top: hud.crosshair_arm(0.0f32, 0.0f32, 0.0f32),
+        bottom: hud.crosshair_arm(14.0f32, 5.0f32, 4.0f32),
+        spread_px: 2.0f32,
+        dot_size: 0.0f32,
+        outline_px: 1.0f32,
+        color: fg,
+        outline_color: bg,
+    )
+    assert(
+        match hud.validate_crosshair_arms_config(t_cfg) {
+            Ok(_) => true,
+            Error(_) => false,
+        },
+    )
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    hud.crosshair_arms(mut ctx, center, t_cfg)
+    ui_im.end_frame(mut ctx)
+    assert(ctx.draw_list.vertex_count == 24u32)
+    // Quads 0..2 are outlines (left, right, bottom); quads 3..5 are fills (left, right, bottom).
+    // Left fill (quad 3, verts 12..15): x = 320 - (4+2) - 10 = 304 .. 314, y = 239 .. 241.
+    check_vertex(ctx.draw_list, 12, 304.0f32, 239.0f32, fg)?
+    check_vertex(ctx.draw_list, 14, 314.0f32, 241.0f32, fg)?
+    // Right fill (quad 4, verts 16..19): x = 320 + (6+2) = 328 .. 340, y = 239 .. 241.
+    check_vertex(ctx.draw_list, 16, 328.0f32, 239.0f32, fg)?
+    check_vertex(ctx.draw_list, 18, 340.0f32, 241.0f32, fg)?
+    // Bottom fill (quad 5, verts 20..23): x = 318 .. 322, y = 240 + (5+2) = 247 .. 261.
+    check_vertex(ctx.draw_list, 20, 318.0f32, 247.0f32, fg)?
+    check_vertex(ctx.draw_list, 22, 322.0f32, 261.0f32, fg)?
+    // 4. Validation rejects zero/negative/mismatched/non-finite arm dimensions cleanly.
+    assert(
+        match hud.validate_crosshair_arms(dot_only) {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    let valid_uniform = hud.CrosshairConfig(
+        gap: 4.0f32,
+        length: 8.0f32,
+        thickness: 2.0f32,
+        spread_px: 1.0f32,
+        dot_size: 0.0f32,
+        outline_px: 1.0f32,
+        color: fg,
+        outline_color: bg,
+    )
+    assert(hud.crosshair_has_arms(valid_uniform))
+    assert(
+        match hud.validate_crosshair_arms(valid_uniform) {
+            Ok(_) => true,
+            Error(_) => false,
+        },
+    )
+    assert(
+        match hud.validate_crosshair_arm(hud.crosshair_arm(8.0f32, -1.0f32, 2.0f32)) {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    assert(
+        match hud.validate_crosshair_arm(hud.crosshair_arm(8.0f32, 2.0f32, 0.0f32)) {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    let bad_half_arm = hud.CrosshairArmsConfig(
+        left: hud.crosshair_arm(8.0f32, 2.0f32, 0.0f32),
+        right: hud.crosshair_arm(8.0f32, 2.0f32, 2.0f32),
+        top: hud.crosshair_arm(0.0f32, 0.0f32, 0.0f32),
+        bottom: hud.crosshair_arm(0.0f32, 0.0f32, 0.0f32),
+        spread_px: 0.0f32,
+        dot_size: 0.0f32,
+        outline_px: 0.0f32,
+        color: fg,
+        outline_color: bg,
+    )
+    assert(
+        match hud.validate_crosshair_arms_config(bad_half_arm) {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    let all_zero_arms = hud.crosshair_arms_uniform(empty_cfg)
+    assert(
+        match hud.validate_crosshair_arms_config(all_zero_arms) {
+            Ok(_) => false,
+            Error(_) => true,
+        },
+    )
+    Ok(())
+}
+
+/// bug: `hud.minimap_frame_styled` ignores custom inset, border width, player/heading sizes,
+///      or custom colors, lets negative inset escape the frame, or allocates per frame.
+/// oracle: Hand-derived geometry on frame (10, 20, 112, 112) with inset 6 -> inner well
+///         (16, 26, 100, 100), world [0, 100] -> 1 px per unit, player at (50, 50) -> (66, 76),
+///         player_size 10 -> [61, 71] x [71, 81], heading 0 rad (north), length 16, thickness 4
+///         -> [64, 68] x [60, 76], border_width 3 -> top stroke [10, 122] x [20, 23].
+@test
+pub fn minimap_frame_styled_custom_sizes_and_colors() -> Result[(), String] {
+    let frame = ui_im.rect(10.0f32, 20.0f32, 112.0f32, 112.0f32)
+    let c_bg = ui_im.color_rgba(230, 221, 208, 255)
+    let c_border = ui_im.color_rgba(28, 31, 36, 255)
+    let c_player = ui_im.color_rgba(44, 90, 160, 255)
+    let c_heading = ui_im.color_rgba(200, 62, 43, 255)
+    let style = hud.MinimapStyle(
+        inset_px: 6.0f32,
+        border_width: 3.0f32,
+        player_size: 10.0f32,
+        heading_length: 16.0f32,
+        heading_thickness: 4.0f32,
+        bg_color: c_bg,
+        border_color: c_border,
+        player_color: c_player,
+        heading_color: c_heading,
+    )
+    let well = hud.minimap_inner_rect(frame, style)
+    assert(
+        float.eq(well.x, 16.0f32)
+            && float.eq(well.y, 26.0f32)
+            && float.eq(well.w, 100.0f32)
+            && float.eq(well.h, 100.0f32),
+    )
+    let wmin = math3d.Vec2(x: 0.0f32, y: 0.0f32)
+    let wmax = math3d.Vec2(x: 100.0f32, y: 100.0f32)
+    let player = math3d.Vec2(x: 50.0f32, y: 50.0f32)
+    let no_shapes: List[hud.MinimapShape] = list.with_capacity(0)
+    let no_markers: List[hud.MinimapMarker] = list.with_capacity(0)
+    let mut ctx = ui_im.new_context(512, 768, 32, 16, 16)
+    let inp = ui_im.empty_input()
+    let zero_res = bound bytes 0 {
+        ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+        hud.minimap_frame_styled(
+            mut ctx,
+            frame,
+            style,
+            None,
+            no_shapes,
+            player,
+            0.0f32,
+            wmin,
+            wmax,
+            no_markers,
+        )
+        ui_im.end_frame(mut ctx)
+        ctx.draw_list.vertex_count
+    }
+    match zero_res {
+        Ok(vc) => {
+            // 1 bg + 1 player + 1 heading + 4 border quads = 7 quads = 28 vertices.
+            assert(vc == 28u32)
+        },
+        Error(_) => return Error("minimap_frame_styled allocated under bound bytes 0"),
+    }
+    // Quad 0 (verts 0..3): background.
+    check_vertex(ctx.draw_list, 0, 10.0f32, 20.0f32, c_bg)?
+    check_vertex(ctx.draw_list, 2, 122.0f32, 132.0f32, c_bg)?
+    // Quad 1 (verts 4..7): player square [61, 71] x [71, 81].
+    check_vertex(ctx.draw_list, 4, 61.0f32, 71.0f32, c_player)?
+    check_vertex(ctx.draw_list, 6, 71.0f32, 81.0f32, c_player)?
+    // Quad 2 (verts 8..11): north heading line [64, 68] x [60, 76].
+    check_vertex(ctx.draw_list, 8, 64.0f32, 60.0f32, c_heading)?
+    check_vertex(ctx.draw_list, 10, 68.0f32, 76.0f32, c_heading)?
+    // Quad 3 (verts 12..15): top border stroke [10, 122] x [20, 23].
+    check_vertex(ctx.draw_list, 12, 10.0f32, 20.0f32, c_border)?
+    check_vertex(ctx.draw_list, 14, 122.0f32, 23.0f32, c_border)?
+    // Zero-sized optional elements emit only the background quad; negative inset clamps to 0.
+    let minimal = hud.MinimapStyle(
+        inset_px: -8.0f32,
+        border_width: 0.0f32,
+        player_size: 0.0f32,
+        heading_length: 0.0f32,
+        heading_thickness: 0.0f32,
+        bg_color: c_bg,
+        border_color: c_border,
+        player_color: c_player,
+        heading_color: c_heading,
+    )
+    let clamped_well = hud.minimap_inner_rect(frame, minimal)
+    assert(
+        float.eq(clamped_well.x, frame.x)
+            && float.eq(clamped_well.y, frame.y)
+            && float.eq(clamped_well.w, frame.w)
+            && float.eq(clamped_well.h, frame.h),
+    )
+    ui_im.begin_frame(mut ctx, 640.0f32, 480.0f32, inp)
+    hud.minimap_frame_styled(
+        mut ctx,
+        frame,
+        minimal,
+        None,
+        no_shapes,
+        player,
+        0.0f32,
+        wmin,
+        wmax,
+        no_markers,
+    )
+    ui_im.end_frame(mut ctx)
+    assert(ctx.draw_list.vertex_count == 4u32)
+    Ok(())
+}
