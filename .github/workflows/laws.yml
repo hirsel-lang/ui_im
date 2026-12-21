@@ -18,30 +18,3 @@ concurrency:
 jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@27f46e447df4de5ff3bb2d15158bbc16a187ea60
-
-  darwin:
-    # Darwin keeps its own source-pinned toolchain until a qualified release ships a Darwin asset (G-49).
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: cache-hirsel
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/hirsel
-          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
-      - name: Install the pinned Hirsel toolchain
-        run: tools/install-hirsel
-      - if: steps.cache-hirsel.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/hirsel
-          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
-      - name: Check the format, the package and its authority
-        run: |
-          hirsel fmt --check .
-          hirsel check . --locked
-          hirsel check . --frozen
-          hirsel audit . --frozen

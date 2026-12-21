@@ -25,12 +25,7 @@ jobs:
         uses: hirsel-lang/.github/.github/actions/oidc-token-command@27f46e447df4de5ff3bb2d15158bbc16a187ea60
         with:
           environment: release
-      - uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/hirsel
-          key: hirsel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('HIRSEL-PIN') }}
-      - name: Install the pinned Hirsel toolchain
-        run: tools/install-hirsel
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@27f46e447df4de5ff3bb2d15158bbc16a187ea60
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
