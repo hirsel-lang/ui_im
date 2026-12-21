@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
 
   darwin:
     # Darwin keeps its own source-pinned toolchain until a qualified release ships a Darwin asset (G-49).
@@ -45,7 +45,3 @@ jobs:
           hirsel check . --locked
           hirsel check . --frozen
           hirsel audit . --frozen
-      - name: Run the package laws on LLVM
-        run: hirsel test . --locked --rerun --backend llvm --test-timeout 300 -j 2
-      - name: Run the package laws on Cranelift
-        run: hirsel test . --locked --rerun --backend cranelift --test-timeout 300 -j 2
