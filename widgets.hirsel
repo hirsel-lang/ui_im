@@ -216,26 +216,15 @@ pub fn toggle_id_bytes(
     let clipped = ui_im.register_focus_control(mut ctx, id, r, true)
     let hovered = widget_is_hovered(ctx, id, clipped)
     let clicked = widget_activated(ctx, id, clipped)
-    let mut val = initial_value
-    match ui_im.state_slot_index(mut ctx, id) {
-        Some(idx) => {
-            let mut st = ctx.states[idx]
-            if st.last_frame == ctx.frame_index && ctx.frame_index > 1u64 {
-                val = st.flag_bool
-            } else {
-                st.flag_bool = initial_value
-            }
-            if clicked {
-                val = !val
-                st.flag_bool = val
-            }
-            let _ = list.set(mut ctx.states, idx, st)
-        },
-        None => {
-            if clicked {
-                val = !val
-            }
-        },
+    let mut val = match ui_im.find_state(ctx, id) {
+        Some(st) => st.flag_bool,
+        None => initial_value,
+    }
+    if clicked {
+        val = !val
+    }
+    if let Some(idx) = ui_im.state_slot_index(mut ctx, id) {
+        ctx.states[idx].flag_bool = val
     }
     let box_sz = if float.lt(r.h - 4.0f32, 16.0f32) {
         draw.clamp(r.h - 4.0f32, 8.0f32, 16.0f32)
@@ -338,11 +327,8 @@ pub fn slider_id_bytes(
     match slot {
         Some(idx) => {
             let mut st = ctx.states[idx]
-            if pressed {
-                st.dragging = true
-            } else if !ctx.input.pointer_down || ctx.input.key_escape {
-                st.dragging = false
-            }
+            let held = ctx.input.pointer_down && !ctx.input.key_escape
+            st.dragging = pressed || (st.dragging && held && ctx.active_id == id.value)
             dragging = st.dragging
             if dragging && float.gt(r.w, 0.0f32) && float.gt(max_val, min_val) {
                 let t = draw.clamp((ctx.input.pointer.x - r.x) / r.w, 0.0f32, 1.0f32)

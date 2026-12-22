@@ -18,3 +18,26 @@ concurrency:
 jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    with:
+      tests: .
+      required: |
+        hirsel.ai/ui_im@1/ui_im/a_frame_without_input_changes_nothing
+        hirsel.ai/ui_im@1/ui_im/bitmap_sampler_preserves_glyph_texels_at_native_and_double_scale
+        hirsel.ai/ui_im@1/ui_im/containers_place_hand_derived_rectangles
+        hirsel.ai/ui_im@1/ui_im/controls_that_appear_late_or_leave_mid_drag_keep_their_values
+        hirsel.ai/ui_im@1/ui_im/crosshair_nonzero_arms_validation_and_dot_only
+        hirsel.ai/ui_im@1/ui_im/draw_channels_ordering_coalescing_and_zero_alloc
+        hirsel.ai/ui_im@1/ui_im/geometry_quads_clipped_inside_scissor
+        hirsel.ai/ui_im@1/ui_im/hit_testing_single_and_overlapping_draw_order
+        hirsel.ai/ui_im@1/ui_im/identity_persists_across_sibling_insertions
+        hirsel.ai/ui_im@1/ui_im/minimap_frame_styled_custom_sizes_and_colors
+        hirsel.ai/ui_im@1/ui_im/minimap_tint_and_clipped_vector_shapes
+        hirsel.ai/ui_im@1/ui_im/native_controls_traverse_activate_draw_focus_and_recover
+        hirsel.ai/ui_im@1/ui_im/pointer_release_cancels_for_drag_out_different_widget_or_new_overlap
+        hirsel.ai/ui_im@1/ui_im/ring_emits_one_clipped_quad_with_centre_offsets
+        hirsel.ai/ui_im@1/ui_im/scoreboard_256_rows_sort_and_virtual_scroll
+        hirsel.ai/ui_im@1/ui_im/sdf_kerning_codec_layout_and_tabular_digits
+        hirsel.ai/ui_im@1/ui_im/sdf_metrics_codec_and_bitmap_atlas
+        hirsel.ai/ui_im@1/ui_im/wheel_scrolls_only_the_visible_list_and_stays_in_range
+        hirsel.ai/ui_im@1/ui_im/zero_allocation_hud_and_scoreboard_under_bound_bytes_0
+      floors: '{".": 19}'

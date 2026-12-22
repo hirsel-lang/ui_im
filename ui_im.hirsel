@@ -472,13 +472,15 @@ pub fn new_context(
     while table_len < state_slots {
         table_len = table_len * 2
     }
+    let mut input = empty_input()
+    list.reserve(mut input.text_input, 256)
     let mut states: List[WidgetState] = list.with_capacity(table_len)
     list.fill(mut states, table_len, empty_state_slot())
     UiContext(
         frame_index: 0u64,
         viewport: rect(0.0f32, 0.0f32, 0.0f32, 0.0f32),
         theme: default_theme(),
-        input: empty_input(),
+        input: take input,
         draw_list: new_draw_list(vertex_cap, index_cap, cmd_cap),
         channels: list.with_capacity(0),
         channel_count: 0u32,
@@ -588,7 +590,6 @@ pub fn begin_frame_with_shift(
     list.clear(mut ctx.focus_controls)
     ctx.frame_index = ctx.frame_index + 1u64
     ctx.viewport = rect(0.0f32, 0.0f32, viewport_w, viewport_h)
-    // Copy input scalars and text bytes without reallocating input.text_input.
     ctx.input.pointer = input.pointer
     ctx.input.pointer_down = input.pointer_down
     ctx.input.pointer_pressed = input.pointer_pressed
@@ -603,22 +604,9 @@ pub fn begin_frame_with_shift(
     ctx.input.key_tab = input.key_tab
     ctx.input.key_backspace = input.key_backspace
     list.clear(mut ctx.input.text_input)
-    let tin_len = list.len(input.text_input)
-    let mut ti: u64 = 0
-    while ti < tin_len {
-        if list.len(ctx.input.text_input) < list.capacity(ctx.input.text_input) {
-            list.push(mut ctx.input.text_input, input.text_input[ti])
-        }
-        ti = ti + 1
-    }
-    // Rotate hit regions into prev_hit_regions without allocating.
-    list.clear(mut ctx.prev_hit_regions)
-    let hn = list.len(ctx.hit_regions)
-    let mut hi: u64 = 0
-    while hi < hn {
-        list.push(mut ctx.prev_hit_regions, ctx.hit_regions[hi])
-        hi = hi + 1
-    }
+    list.append(mut ctx.input.text_input, input.text_input)
+    let spare = replace(mut ctx.prev_hit_regions, list.new())
+    ctx.prev_hit_regions = replace(mut ctx.hit_regions, take spare)
     list.clear(mut ctx.hit_regions)
     // Precompute topmost hit from previous frame for immediate-mode button overlap resolution.
     ctx.prev_top_hit_id = find_top_hit(ctx.prev_hit_regions, ctx.input.pointer)

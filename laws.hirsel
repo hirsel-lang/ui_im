@@ -1904,3 +1904,275 @@ pub fn minimap_frame_styled_custom_sizes_and_colors() -> Result[(), String] {
     assert(ctx.draw_list.vertex_count == 4u32)
     Ok(())
 }
+
+fn same_rect(got: ui_im.Rect, x: f32, y: f32, w: f32, h: f32) -> bool {
+    near(got.x, x) && near(got.y, y) && near(got.w, w) && near(got.h, h)
+}
+
+/// bug: a container places an item at the wrong cursor, stretches past its end, or lets a
+///      nested row move its parent; an anchor offset points outward; a row window drops the
+///      partly visible row at either edge.
+/// oracle: rectangles worked out by hand on paper from each container's corner and spacing.
+@test
+fn containers_place_hand_derived_rectangles() -> Result[(), ()] {
+    let mut ctx = ui_im.new_context(64, 96, 8, 8, 16)
+    ui_im.begin_frame(mut ctx, 800.0f32, 600.0f32, ui_im.empty_input())
+    layout.begin_column(mut ctx, ui_im.rect(10.0f32, 20.0f32, 200.0f32, 300.0f32), 5.0f32)
+    let first = layout.next_rect(mut ctx, 0.0f32, 30.0f32)
+    assert(same_rect(first, 10.0f32, 20.0f32, 200.0f32, 30.0f32))
+    layout.begin_row(mut ctx, first, 4.0f32)
+    assert(same_rect(
+        layout.next_rect(mut ctx, 60.0f32, 0.0f32),
+        10.0f32,
+        20.0f32,
+        60.0f32,
+        30.0f32,
+    ))
+    layout.spacer(mut ctx, 6.0f32)
+    assert(same_rect(
+        layout.next_rect(mut ctx, 0.0f32, 10.0f32),
+        80.0f32,
+        20.0f32,
+        130.0f32,
+        10.0f32,
+    ))
+    assert(same_rect(
+        layout.next_rect(mut ctx, 0.0f32, 10.0f32),
+        214.0f32,
+        20.0f32,
+        0.0f32,
+        10.0f32,
+    ))
+    assert(same_rect(layout.end_row(mut ctx), 10.0f32, 20.0f32, 200.0f32, 30.0f32))
+    assert(same_rect(
+        layout.next_rect(mut ctx, 50.0f32, 40.0f32),
+        10.0f32,
+        55.0f32,
+        50.0f32,
+        40.0f32,
+    ))
+    layout.spacer(mut ctx, 10.0f32)
+    assert(same_rect(
+        layout.next_rect(mut ctx, 0.0f32, 0.0f32),
+        10.0f32,
+        110.0f32,
+        200.0f32,
+        210.0f32,
+    ))
+    assert(same_rect(
+        layout.next_rect(mut ctx, 0.0f32, 0.0f32),
+        10.0f32,
+        325.0f32,
+        200.0f32,
+        0.0f32,
+    ))
+    let _ = layout.end_column(mut ctx)
+    ui_im.end_frame(mut ctx)
+    let area = ui_im.rect(100.0f32, 50.0f32, 800.0f32, 600.0f32)
+    let anchors: List[
+        (ui_im.Anchor, f32, f32),
+    ] = [
+        (TopLeft, 110.0f32, 70.0f32),
+        (TopCenter, 410.0f32, 70.0f32),
+        (TopRight, 690.0f32, 70.0f32),
+        (CenterLeft, 110.0f32, 320.0f32),
+        (Center, 410.0f32, 320.0f32),
+        (CenterRight, 690.0f32, 320.0f32),
+        (BottomLeft, 110.0f32, 530.0f32),
+        (BottomCenter, 410.0f32, 530.0f32),
+        (BottomRight, 690.0f32, 530.0f32),
+    ]
+    for (anchor, x, y) in anchors {
+        let got = layout.anchor_rect(
+            area,
+            math3d.Vec2(x: 200.0f32, y: 100.0f32),
+            anchor,
+            math3d.Vec2(x: 10.0f32, y: 20.0f32),
+        )
+        assert(same_rect(got, x, y, 200.0f32, 100.0f32))
+    }
+    let windows: List[
+        (f32, f32, u64, u64),
+    ] = [
+        (30.0f32, 50.0f32, 1, 4),
+        (40.0f32, 40.0f32, 2, 4),
+        (1990.0f32, 50.0f32, 99, 100),
+        (2500.0f32, 50.0f32, 100, 100),
+    ]
+    for (scroll, height, start, end) in windows {
+        let got = widgets.visible_row_range(100, 20.0f32, scroll, height)
+        assert(got.start == start && got.end == end)
+    }
+    Ok(())
+}
+
+fn wheel_at(mut ctx: ui_im.UiContext, x: f32, y: f32, wheel: f32, content: f32) -> f32 {
+    let mut input = ui_im.empty_input()
+    input.pointer = math3d.Vec2(x, y)
+    input.scroll_delta = math3d.Vec2(x: 0.0f32, y: wheel)
+    ui_im.begin_frame(mut ctx, 400.0f32, 400.0f32, input)
+    // The parent clip hides everything right of x = 60.
+    let _ = layout.push_clip(mut ctx, ui_im.rect(0.0f32, 0.0f32, 60.0f32, 400.0f32))
+    let area = ui_im.rect(0.0f32, 0.0f32, 100.0f32, 100.0f32)
+    let at = layout.begin_scroll(mut ctx, ui_im.widget_id(9u64), area, content, 20.0f32)
+    layout.end_scroll(mut ctx, area, content, at)
+    layout.pop_clip(mut ctx)
+    ui_im.end_frame(mut ctx)
+    at
+}
+
+/// bug: the wheel moves a list the pointer is not over or one a parent clip hides, runs past
+///      the last row, or stays past the end after the content shrinks.
+/// oracle: offsets worked out by hand: 20 px a notch in a 100 px area.
+@test
+fn wheel_scrolls_only_the_visible_list_and_stays_in_range() -> Result[(), ()] {
+    let mut ctx = ui_im.new_context(256, 384, 32, 8, 16)
+    let steps: List[
+        (f32, f32, f32, f32, f32),
+    ] = [
+        (50.0f32, 50.0f32, -1.0f32, 250.0f32, 20.0f32),
+        (50.0f32, 100.0f32, -1.0f32, 250.0f32, 20.0f32),
+        (80.0f32, 50.0f32, -1.0f32, 250.0f32, 20.0f32),
+        (50.0f32, 50.0f32, -100.0f32, 250.0f32, 150.0f32),
+        (50.0f32, 50.0f32, 0.0f32, 120.0f32, 20.0f32),
+        (50.0f32, 50.0f32, 3.0f32, 120.0f32, 0.0f32),
+        (50.0f32, 50.0f32, -3.0f32, 80.0f32, 0.0f32),
+    ]
+    for (x, y, wheel, content, want) in steps {
+        assert(near(wheel_at(mut ctx, x, y, wheel, content), want))
+    }
+    Ok(())
+}
+
+fn pointer_frame(mut ctx: ui_im.UiContext, x: f32, y: f32, down: bool, pressed: bool) {
+    let mut input = ui_im.empty_input()
+    input.pointer = math3d.Vec2(x, y)
+    input.pointer_down = down
+    input.pointer_pressed = pressed
+    ui_im.begin_frame(mut ctx, 400.0f32, 400.0f32, input)
+}
+
+fn volume(mut ctx: ui_im.UiContext, value: f32) -> (f32, bool) {
+    widgets.slider_id_bytes(
+        mut ctx,
+        ui_im.widget_id(7u64),
+        ui_im.rect(100.0f32, 10.0f32, 200.0f32, 20.0f32),
+        b"V",
+        value,
+        0.0f32,
+        100.0f32,
+        1.0f32,
+    )
+}
+
+fn volume_is(mut ctx: ui_im.UiContext, value: f32, want: f32, want_changed: bool) -> bool {
+    let (got, changed) = volume(mut ctx, value)
+    near(got, want) && changed == want_changed
+}
+
+/// bug: a control that is not on screen at first, or leaves it mid-gesture, comes back with the
+///      wrong value: a toggle ignores its initial value, a slider jumps to a pointer that is
+///      down elsewhere.
+/// oracle: the slider spans x = 100..300 for 0..100, so x = 150 is 25 and x = 200 is 50.
+@test
+fn controls_that_appear_late_or_leave_mid_drag_keep_their_values() -> Result[(), ()] {
+    let mut ctx = ui_im.new_context(512, 768, 64, 16, 16)
+    let box_at = ui_im.rect(10.0f32, 100.0f32, 80.0f32, 20.0f32)
+    pointer_frame(mut ctx, 0.0f32, 0.0f32, false, false)
+    assert(volume_is(mut ctx, 0.0f32, 0.0f32, false))
+    ui_im.end_frame(mut ctx)
+    pointer_frame(mut ctx, 150.0f32, 20.0f32, true, true)
+    assert(volume_is(mut ctx, 0.0f32, 25.0f32, true))
+    let shown = widgets.toggle_id_bytes(mut ctx, ui_im.widget_id(8u64), box_at, b"T", true, 1.0f32)
+    assert(shown == (true, false))
+    ui_im.end_frame(mut ctx)
+    // The pointer leaves the slider's row while down: the drag goes on.
+    pointer_frame(mut ctx, 200.0f32, 300.0f32, true, false)
+    assert(volume_is(mut ctx, 25.0f32, 50.0f32, true))
+    ui_im.end_frame(mut ctx)
+    pointer_frame(mut ctx, 200.0f32, 300.0f32, true, false)
+    ui_im.end_frame(mut ctx)
+    pointer_frame(mut ctx, 280.0f32, 300.0f32, true, false)
+    assert(volume_is(mut ctx, 50.0f32, 50.0f32, false))
+    // The toggle keeps what it held, whatever initial value a later frame passes.
+    let again = widgets.toggle_id_bytes(mut ctx, ui_im.widget_id(8u64), box_at, b"T", false, 1.0f32)
+    assert(again == (true, false))
+    ui_im.end_frame(mut ctx)
+    Ok(())
+}
+
+fn menu(mut ctx: ui_im.UiContext) {
+    let panel = widgets.begin_panel(mut ctx, ui_im.rect(0.0f32, 0.0f32, 390.0f32, 390.0f32))
+    let _ = widgets.button_id_bytes(
+        mut ctx,
+        ui_im.widget_id(1u64),
+        ui_im.rect(20.0f32, 40.0f32, 80.0f32, 20.0f32),
+        b"Go",
+        1.0f32,
+    )
+    let _ = widgets.toggle_id_bytes(
+        mut ctx,
+        ui_im.widget_id(2u64),
+        ui_im.rect(20.0f32, 70.0f32, 80.0f32, 20.0f32),
+        b"On",
+        true,
+        1.0f32,
+    )
+    let (value, _) = volume(mut ctx, 40.0f32)
+    assert(near(value, 40.0f32))
+    let area = ui_im.rect(20.0f32, 120.0f32, 200.0f32, 60.0f32)
+    let at = layout.begin_scroll(mut ctx, ui_im.widget_id(3u64), area, 400.0f32, 20.0f32)
+    let rows = widgets.visible_row_range(20, 20.0f32, at, area.h)
+    for i in rows.start .. rows.end {
+        let y = area.y + ui_im.f32_of(i) * 20.0f32 - at
+        let row = ui_im.rect(area.x, y, 180.0f32, 20.0f32)
+        let _ = widgets.button_id_bytes(mut ctx, ui_im.widget_id(100u64 + i), row, b"Row", 1.0f32)
+    }
+    layout.end_scroll(mut ctx, area, 400.0f32, at)
+    widgets.end_panel(mut ctx)
+    assert(!ui_im.rect_is_empty(panel))
+}
+
+/// bug: a frame without input allocates, redraws something different, or moves focus, scroll
+///      or activation; typed text is dropped before a caller can read it.
+/// oracle: a frame with the same input as the last must pack to the same bytes, so a caller
+///      may skip the upload; the text is what the caller typed.
+@test
+fn a_frame_without_input_changes_nothing() -> Result[(), ()] {
+    let mut ctx = ui_im.new_context(2048, 3072, 128, 32, 64)
+    let mut typed = ui_im.empty_input()
+    typed.pointer = math3d.Vec2(x: 50.0f32, y: 150.0f32)
+    typed.scroll_delta = math3d.Vec2(x: 0.0f32, y: -2.0f32)
+    typed.key_tab = true
+    list.append(mut typed.text_input, string.as_bytes("zażółć"))
+    ui_im.begin_frame(mut ctx, 400.0f32, 400.0f32, typed)
+    assert(ctx.input.text_input == typed.text_input)
+    menu(mut ctx)
+    ui_im.end_frame(mut ctx)
+    let mut idle = ui_im.empty_input()
+    idle.pointer = typed.pointer
+    ui_im.begin_frame(mut ctx, 400.0f32, 400.0f32, idle)
+    assert(list.is_empty(ctx.input.text_input))
+    menu(mut ctx)
+    ui_im.end_frame(mut ctx)
+    let mut settled: Bytes = list.with_capacity(262144)
+    draw.pack_draw_list(mut settled, ctx.draw_list)
+    let mut now: Bytes = list.with_capacity(262144)
+    let focus = ctx.focus_id
+    assert(focus == 1u64 && option.unwrap(ui_im.hit_test(ctx, idle.pointer)).value == 103u64)
+    for _ in 0u64 .. 8 {
+        let ran = bound bytes 0 {
+            ui_im.begin_frame(mut ctx, 400.0f32, 400.0f32, idle)
+            menu(mut ctx)
+            ui_im.end_frame(mut ctx)
+            list.clear(mut now)
+            draw.pack_draw_list(mut now, ctx.draw_list)
+        }
+        if let Error(_) = ran {
+            fail("a frame without input allocated")
+        }
+        assert(now == settled && ctx.focus_id == focus)
+        assert(ctx.clicked_id == 0u64 && ctx.active_id == 0u64)
+    }
+    Ok(())
+}
