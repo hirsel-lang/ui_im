@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
     with:
       tests: .
       required: |
@@ -41,3 +41,18 @@ jobs:
         hirsel.ai/ui_im@1/ui_im/wheel_scrolls_only_the_visible_list_and_stays_in_range
         hirsel.ai/ui_im@1/ui_im/zero_allocation_hud_and_scoreboard_under_bound_bytes_0
       floors: '{".": 19}'
+
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+      - id: store
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
+      - name: Run the laws on Apple silicon
+        env:
+          STORE: ${{ steps.store.outputs.path }}
+        run: hirsel test . --all --frozen --package-store "$STORE" --test-timeout 300 -j 2
