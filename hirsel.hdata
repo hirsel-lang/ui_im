@@ -20,8 +20,8 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/math3d",
                 major: 1,
-                root: "sha256:71e2e51abf3b29174bccf7c30622069938295ecdade0abd63a9f390040c85f93",
-            locator: Git(url: "https://github.com/hirsel-lang/math3d", rev: "b7f75a47900cf3b9a06eb7cc5b49f2bc1bf09f1d", reference: None, dir: None),
+                root: "sha256:4f6f9f0725aa601a72e09da1e174d4b2d9ae885eef639cd1bfd2a7cb57a6e6cf",
+            locator: Git(url: "https://github.com/hirsel-lang/math3d", rev: "24a15016d5d146f61d27d7cb45b826e8f32ca321", reference: None, dir: None),
                 authority: [],
             ),
         ),
