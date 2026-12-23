@@ -19,6 +19,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
     with:
+      seed: bootstrap-ccd1dfb6
+      seed-sha256: abe861cc137cd7ad2eec7a57b116a369d14a0bf628766b9a5f2a165c847eb50d
       tests: .
       required: |
         hirsel.ai/ui_im@1/ui_im/a_frame_without_input_changes_nothing
@@ -50,6 +52,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+        with:
+          seed: bootstrap-ccd1dfb6
+          sha256: f22b8d6e37268367de408297a679f84e250d0d678568862b56535e2c9a8bb2f6
       - id: store
         uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
       - name: Run the laws on Apple silicon
