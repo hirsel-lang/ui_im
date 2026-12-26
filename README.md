@@ -115,6 +115,12 @@ Caller-supplied signed-distance font atlases follow Chris Green (SIGGRAPH 2007):
 
 `font.encode_kern_table` / `font.decode_kern_table` encode a 16-byte little-endian header (`magic = 0x314E524B` `"KRN1"`, `version = 1`, `pair_count`, `0`) followed by `pair_count` sorted 12-byte records (`left: u32`, `right: u32`, `delta_em: f32`). `font.decode_kern_pairs_packed16` also decodes compact 8-byte `(left << 16 | right): u32, delta_em: f32` tables. `font.measure_sdf_styled_bytes` and `font.draw_sdf_styled_bytes` apply pairwise kerning, em tracking, and optional `tabular_digits` (uniform ASCII digit `'0'..'9'` advance centered inside each digit's cell with digit kerning suppressed).
 
+The SDF1 decoder prepares the widest positive ASCII digit advance once per face. With `font.sdf_tabular_style(size)`, missing digits still occupy that width. The default is 0.5 em if no digit has a positive advance. Set `style.tabular_advance_em` to a finite positive value for a custom cell. A caller using the face default can leave the field at zero.
+
+Both kerning decoders and `font.new_kern_table(pairs)` sort the pairs and keep the last occurrence of each key. ASCII lookups use a presence mask and a starting index for each group of 64 right-hand scalars. A table containing ASCII pairs reserves 256 such blocks (4 KiB of payload). Other scalars use full-width binary search. Measuring and drawing allocate nothing with a pre-sized context.
+
+When constructing `SdfFontMetrics` directly, use `glyphs: font.sdf_glyph_table(take glyphs)` with records sorted by codepoint. For an already sorted pair list, `font.sorted_kern_table(take pairs)` preserves the records as supplied, including duplicates. A repeated key disables the index so lookup selects the same record as binary search. Read the records through `font.sdf_glyphs(metrics)` and `font.kern_pairs(table)`. To change them, replace the whole glyph table or kerning table so its derived data changes with it. The wire formats contain only the original records and headers.
+
 ## Built-in 8×8 Bitmap Font Atlas
 
 `font.bitmap_atlas_rgba8(mut out)` writes a `128×64` RGBA8 texture (`32,768` bytes) containing the 95 printable ASCII glyphs (`0x20..=0x7E`) arranged in a `16` column × `6` row grid of `8×8` cells (`index = byte - 0x20`). Upload it once as `TEXTURE_BITMAP_FONT` (`1`).

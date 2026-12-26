@@ -857,7 +857,7 @@ pub fn sdf_metrics_codec_and_bitmap_atlas() -> Result[(), String] {
         ascent: 0.85f32,
         descent: 0.2f32,
         distance_range: 6.0f32,
-        glyphs: take glyphs,
+        glyphs: font.sdf_glyph_table(take glyphs),
     )
     let mut buf: Bytes = list.new()
     font.encode_sdf_metrics(mut buf, orig)
@@ -1398,8 +1398,222 @@ fn build_kern_test_font() -> font.SdfFontMetrics {
         ascent: 0.85f32,
         descent: 0.2f32,
         distance_range: 8.0f32,
-        glyphs: take glyphs,
+        glyphs: font.sdf_glyph_table(take glyphs),
     )
+}
+
+fn reference_kern(raw: List[font.SdfKernPair], left: u32, right: u32) -> f32 {
+    let mut result = 0.0f32
+    for pair in raw {
+        if pair.left == left && pair.right == right {
+            result = pair.delta_em
+        }
+    }
+    result
+}
+
+fn check_kern_index() -> Result[(), String] {
+    let mut raw: List[font.SdfKernPair] = list.new()
+    for i in 0u32 .. 128 {
+        let value: f32 = float.from_int(i + 1)
+        list.push(mut raw, font.SdfKernPair(left: 65, right: 127 - i, delta_em: -value))
+        list.push(mut raw, font.SdfKernPair(left: i, right: i, delta_em: value))
+    }
+    let edges: Inline[u32, 9] = [0, 63, 64, 127, 128, 0x301, 0xffff, 0x10041, 0x10ffff]
+    for cp in edges {
+        list.push(mut raw, font.SdfKernPair(left: cp, right: 65, delta_em: 0.25))
+        list.push(mut raw, font.SdfKernPair(left: 65, right: cp, delta_em: -0.125))
+    }
+    list.push(
+        mut raw,
+        font.SdfKernPair(left: 65, right: 64, delta_em: float.from_bits32(0x80000000)),
+    )
+    let built = font.new_kern_table(raw)
+    let mut krn: Bytes = list.new()
+    let mut packed: Bytes = list.new()
+    list.put_word_le(mut krn, font.SDF_KERN_MAGIC)
+    list.put_word_le(mut krn, font.SDF_KERN_VERSION)
+    list.put_word_le(mut krn, (int.narrow(list.len(raw)) : u32))
+    list.put_word_le(mut krn, 0u32)
+    for p in raw {
+        list.put_word_le(mut krn, p.left)
+        list.put_word_le(mut krn, p.right)
+        list.put_word_le(mut krn, float.to_bits32(p.delta_em))
+        if (p.left | p.right) <= 0xffff {
+            list.put_word_le(mut packed, (p.left << 16) | p.right)
+            list.put_word_le(mut packed, float.to_bits32(p.delta_em))
+        }
+    }
+    let normal = font.decode_kern_table(krn)?
+    let compact = font.decode_kern_pairs_packed16(packed)?
+    let mut queries: List[u32] = list.new()
+    for cp in 0u32 .. 129 {
+        list.push(mut queries, cp)
+    }
+    for cp in edges {
+        if cp > 128 {
+            list.push(mut queries, cp)
+        }
+    }
+    for l in queries {
+        for r in queries {
+            let bits = float.to_bits32(reference_kern(raw, l, r))
+            assert(float.to_bits32(font.lookup_kern_em(built, l, r)) == bits)
+            assert(float.to_bits32(font.lookup_kern_em(normal, l, r)) == bits)
+            let packed_bits = if (l | r) <= 0xffff {
+                bits
+            } else {
+                0u32
+            }
+            assert(float.to_bits32(font.lookup_kern_em(compact, l, r)) == packed_bits)
+        }
+    }
+    let mut repeated: List[font.SdfKernPair] = list.new()
+    for delta in [1.0f32, 2.0f32, 3.0f32] {
+        list.push(mut repeated, font.SdfKernPair(left: 65, right: 66, delta_em: delta))
+    }
+    let manual = font.sorted_kern_table(take repeated)
+    assert(float.eq(font.lookup_kern_em(manual, 65, 66), 2.0))
+    assert(float.eq(font.lookup_kern_em(font.empty_kern_table(), 65, 66), 0.0))
+    assert(float.eq(font.lookup_kern_em(font.decode_kern_pairs_packed16(b"")?, 0, 0), 0.0))
+    Ok(())
+}
+
+fn check_digit_tables() -> Result[(), String] {
+    let mut m = build_kern_test_font()
+    let mut g = font.sdf_glyphs(m)[0]
+    for mask in 0u32 .. 1024 {
+        let mut glyphs: List[font.SdfGlyph] = list.new()
+        let mut widest = 0.0f32
+        for i in 0u32 .. 10 {
+            if mask & (1u32 << i) != 0 {
+                g.codepoint = 48 + i
+                g.advance = (float.from_int(i * 7 % 10) : f32) * 0.125 - 0.25
+                list.push(mut glyphs, g)
+                if float.gt(g.advance, widest) {
+                    widest = g.advance
+                }
+            }
+        }
+        let expected = if float.gt(widest, 0.0) {
+            widest
+        } else {
+            0.5f32
+        }
+        m.glyphs = font.sdf_glyph_table(take glyphs)
+        let mut wire: Bytes = list.new()
+        font.encode_sdf_metrics(mut wire, m)
+        let decoded = font.decode_sdf_metrics(wire, 99)?
+        assert(float.eq(font.sdf_tabular_digit_advance(m), expected))
+        assert(float.eq(font.sdf_tabular_digit_advance(decoded), expected))
+        let mut again: Bytes = list.new()
+        font.encode_sdf_metrics(mut again, decoded)
+        assert(list.compare_bytes(wire, again) == Equal)
+    }
+    let mut repeated: List[font.SdfGlyph] = list.new()
+    for advance in [0.8f32, 0.3f32, 0.9f32] {
+        g.advance = advance
+        list.push(mut repeated, g)
+    }
+    m.glyphs = font.sdf_glyph_table(take repeated)
+    assert(float.eq(font.sdf_tabular_digit_advance(m), 0.3))
+    Ok(())
+}
+
+fn check_styled_output(m: font.SdfFontMetrics, raw: List[font.SdfKernPair]) -> Result[(), String] {
+    let kern = font.new_kern_table(raw)
+    let text = make_ascii_bytes("AV179A🙂V")
+    let scalars: Inline[u32, 8] = [65, 86, 49, 55, 57, 65, 0x1f642, 86]
+    let mut actual = ui_im.new_context(64, 96, 8, 8, 8)
+    let mut oracle = ui_im.new_context(64, 96, 8, 8, 8)
+    let inp = ui_im.empty_input()
+    let color = ui_im.color_rgba(27, 38, 49, 255)
+    for mode in 0u32 .. 7 {
+        let mut style = font.sdf_tabular_style(20.0)
+        style.use_kerning = mode != 0
+        style.tabular_digits = mode >= 2
+        style.tracking_em = 0.02
+        style.tabular_advance_em = match mode {
+            3 => 0.8,
+            4 => -1.0,
+            5 => float.from_bits32(0x7f800000),
+            6 => float.from_bits32(0x7fc00000),
+            _ => 0.0,
+        }
+        let cell = if mode == 3 {
+            0.8f32
+        } else {
+            0.66f32
+        }
+        let size = bound bytes 0 {
+            ui_im.begin_frame(mut actual, 111.0, 60.0, inp)
+            font.draw_sdf_styled_bytes(mut actual, m, kern, style, text, 0.0, 0.0, color)
+            ui_im.end_frame(mut actual)
+            font.measure_sdf_styled_bytes(m, kern, style, text)
+        }
+        let Ok(measured) = size else {
+            return Error("styled text allocated")
+        }
+        ui_im.begin_frame(mut oracle, 111.0, 60.0, inp)
+        let mut pen = 0.0f32
+        let mut last = 0u32
+        let mut last_tab = false
+        for cp in scalars {
+            let tab = mode >= 2 && cp >= 48 && cp <= 57
+            if last != 0 {
+                let delta = if mode != 0 && !tab && !last_tab {
+                    reference_kern(raw, last, cp)
+                } else {
+                    0.0f32
+                }
+                pen += (delta + 0.02) * 20.0
+            }
+            let mut advance = 0.5f32
+            for g in font.sdf_glyphs(m) {
+                if g.codepoint == cp {
+                    advance = g.advance
+                    let shift = if tab {
+                        (cell - advance) * 0.5
+                    } else {
+                        0.0f32
+                    }
+                    let x = pen + (g.bearing_x + shift) * 20.0
+                    let y = 17.0f32 - g.bearing_y * 20.0
+                    draw.push_quad(
+                        mut oracle,
+                        ui_im.rect(x, y, g.width * 20.0, g.height * 20.0),
+                        g.u0,
+                        g.v0,
+                        g.u1,
+                        g.v1,
+                        color,
+                        5,
+                        ui_im.PIPELINE_SDF_TEXT,
+                        draw.make_vertex_flags(
+                            ui_im.PIPELINE_SDF_TEXT,
+                            8.0f32 * (20.0f32 / 48.0f32),
+                        ),
+                    )
+                }
+            }
+            pen += (
+                if tab {
+                    cell
+                } else {
+                    advance
+                }
+            )
+                * 20.0
+            last = cp
+            last_tab = tab
+        }
+        ui_im.end_frame(mut oracle)
+        assert(float.to_bits32(measured.x) == float.to_bits32(pen) && float.eq(measured.y, 24.0))
+        assert(list.compare_bytes(actual.draw_list.vertices, oracle.draw_list.vertices) == Equal)
+        assert(list.compare_bytes(actual.draw_list.indices, oracle.draw_list.indices) == Equal)
+        assert(list.compare_bytes(actual.draw_list.commands, oracle.draw_list.commands) == Equal)
+    }
+    Ok(())
 }
 
 /// bug: SDF pair kerning fails to sort or roundtrip, leaks across newlines, disagrees
@@ -1416,6 +1630,8 @@ fn build_kern_test_font() -> font.SdfFontMetrics {
 ///         - "AV17" in tabular mode keeps kern('A','V') = -0.08 while suppressing digit kern.
 @test
 pub fn sdf_kerning_codec_layout_and_tabular_digits() -> Result[(), String] {
+    check_kern_index()?
+    check_digit_tables()?
     let m = build_kern_test_font()
     // Supply unsorted pairs with a duplicate ('A','V') so last-wins and sorting are tested.
     let mut raw_pairs: List[font.SdfKernPair] = list.with_capacity(4)
@@ -1424,7 +1640,7 @@ pub fn sdf_kerning_codec_layout_and_tabular_digits() -> Result[(), String] {
     list.push(mut raw_pairs, font.SdfKernPair(left: 86u32, right: 65u32, delta_em: -0.06f32))
     list.push(mut raw_pairs, font.SdfKernPair(left: 65u32, right: 86u32, delta_em: -0.08f32))
     let kt = font.new_kern_table(raw_pairs)
-    assert(list.len(kt.pairs) == 3)
+    assert(list.len(font.kern_pairs(kt)) == 3)
     assert(near(font.lookup_kern_em(kt, 65u32, 86u32), -0.08f32))
     assert(near(font.lookup_kern_em(kt, 86u32, 65u32), -0.06f32))
     assert(near(font.lookup_kern_em(kt, 49u32, 55u32), -0.05f32))
@@ -1527,7 +1743,9 @@ pub fn sdf_kerning_codec_layout_and_tabular_digits() -> Result[(), String] {
     // 'V' in "AV17" at x=100: pen = 100 + (0.70 - 0.08)*20 = 112.4; gx = 112.4 + 0.02*20 = 112.8.
     let p_v = draw.read_vertex_pos(ctx.draw_list, 12)
     assert(near(p_1.x, 13.8f32) && near(p_7.x, 25.0f32) && near(p_v.x, 112.8f32))
-    Ok(())
+    list.push(mut raw_pairs, font.SdfKernPair(left: 65, right: 0x1f642, delta_em: 0.05))
+    list.push(mut raw_pairs, font.SdfKernPair(left: 0x1f642, right: 86, delta_em: -0.07))
+    check_styled_output(m, raw_pairs)
 }
 
 /// bug: Draw channels emit quads in submission order instead of channel order, corrupt

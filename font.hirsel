@@ -55,6 +55,11 @@ pub type SdfGlyph: codec {
     advance: f32
 }
 
+pub opaque type SdfGlyphTable {
+    entries: List[SdfGlyph],
+    digit_advance_em: f32
+}
+
 pub type SdfFontMetrics {
     texture_id: u32,
     atlas_width: f32,
@@ -64,7 +69,7 @@ pub type SdfFontMetrics {
     ascent: f32,
     descent: f32,
     distance_range: f32,
-    glyphs: List[SdfGlyph]
+    glyphs: SdfGlyphTable
 }
 
 /// Pairwise kerning adjustment in em-units between two adjacent Unicode scalar values.
@@ -74,9 +79,15 @@ pub type SdfKernPair: codec {
     delta_em: f32
 }
 
-/// Sorted pairwise kerning table for O(log N) zero-allocation lookup.
-pub type SdfKernTable {
-    pairs: List[SdfKernPair]
+type KernBlock {
+    first: u64,
+    present: u64
+}
+
+/// Sorted pairs with a rank index for ASCII, stored together to keep lookups coherent.
+pub opaque type SdfKernTable {
+    pairs: List[SdfKernPair],
+    ascii: List[KernBlock]
 }
 
 /// Styling options for deterministic SDF text measurement and layout.
@@ -98,7 +109,8 @@ fn put_f32_le(mut out: Bytes, v: f32) {
 
 /// Encodes `SdfFontMetrics` into the documented little-endian binary table format.
 pub fn encode_sdf_metrics(mut out: Bytes, m: SdfFontMetrics) {
-    let n: u32 = int.truncate(list.len(m.glyphs))
+    let glyphs = sdf_glyphs(m)
+    let n: u32 = int.truncate(list.len(glyphs))
     list.put_word_le(mut out, SDF_METRICS_MAGIC)
     list.put_word_le(mut out, SDF_METRICS_VERSION)
     list.put_word_le(mut out, n)
@@ -111,8 +123,8 @@ pub fn encode_sdf_metrics(mut out: Bytes, m: SdfFontMetrics) {
     put_f32_le(mut out, m.descent)
     put_f32_le(mut out, m.distance_range)
     let mut i: u64 = 0
-    while i < list.len(m.glyphs) {
-        let g = m.glyphs[i]
+    while i < list.len(glyphs) {
+        let g = glyphs[i]
         list.put_word_le(mut out, g.codepoint)
         put_f32_le(mut out, g.u0)
         put_f32_le(mut out, g.v0)
@@ -183,7 +195,7 @@ pub fn decode_sdf_metrics(data: Bytes, texture_id: u32) -> Result[SdfFontMetrics
         ascent: ascent,
         descent: descent,
         distance_range: distance_range,
-        glyphs: take glyphs,
+        glyphs: sdf_glyph_table(take glyphs),
     ))
 }
 
@@ -213,13 +225,22 @@ pub fn sdf_smoothstep_half_width(screen_px_range: f32) -> f32 noalloc {
     0.5f32 / r
 }
 
-/// Binary searches `m.glyphs` (sorted ascending by `codepoint`) in O(log N), zero-alloc.
+/// The sorted glyph records, in SDF1 encoding order.
+pub fn sdf_glyphs(m: SdfFontMetrics) -> View[List[SdfGlyph]] in m noalloc {
+    view m.glyphs.entries
+}
+
+/// Binary searches the glyphs (sorted ascending by `codepoint`) in O(log N), zero-alloc.
 pub fn lookup_sdf_glyph(m: SdfFontMetrics, codepoint: u32) -> Option[SdfGlyph] noalloc {
+    lookup_glyph(m.glyphs.entries, codepoint)
+}
+
+fn lookup_glyph(glyphs: List[SdfGlyph], codepoint: u32) -> Option[SdfGlyph] noalloc {
     let mut lo: u64 = 0
-    let mut hi: u64 = list.len(m.glyphs)
+    let mut hi: u64 = list.len(glyphs)
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let g = m.glyphs[mid]
+        let g = glyphs[mid]
         if g.codepoint == codepoint {
             return Some(g)
         }
@@ -349,13 +370,48 @@ fn sort_and_dedup_kern_pairs(pairs: List[SdfKernPair]) -> List[SdfKernPair] {
 
 /// Returns an empty kerning table.
 pub fn empty_kern_table() -> SdfKernTable {
-    SdfKernTable(pairs: list.with_capacity(0))
+    SdfKernTable(pairs: list.new(), ascii: list.new())
+}
+
+pub fn kern_pairs(table: SdfKernTable) -> View[List[SdfKernPair]] in table noalloc {
+    view table.pairs
+}
+
+fn kern_block(left: u32, right: u32) -> u64 noalloc {
+    int.widen((left << 1) | (right >> 6))
+}
+
+fn kern_bit(right: u32) -> u64 noalloc {
+    1u64 << int.widen(right & 63u32)
+}
+
+/// Takes the records as supplied, for callers with an already sorted table.
+/// Repeated keys retain ordinary binary search semantics and are never ranked.
+pub fn sorted_kern_table(take pairs: List[SdfKernPair]) -> SdfKernTable {
+    let mut ascii: List[KernBlock] = list.new()
+    for i in 0u64 .. list.len(pairs) {
+        let p = pairs[i]
+        if i > 0 && compare_kern_pair(pairs[i - 1], p) != Less {
+            return SdfKernTable(pairs: take pairs, ascii: list.new())
+        }
+        if (p.left | p.right) < 128u32 {
+            if list.len(ascii) == 0 {
+                ascii = list.with_capacity(256)
+            }
+            let block = kern_block(p.left, p.right)
+            while list.len(ascii) <= block {
+                list.push(mut ascii, KernBlock(first: i, present: 0))
+            }
+            ascii[block].present = ascii[block].present | kern_bit(p.right)
+        }
+    }
+    SdfKernTable(pairs: take pairs, ascii: take ascii)
 }
 
 /// Builds a deterministic, sorted kerning table from caller-supplied pairs.
 /// Duplicate `(left, right)` pairs resolve to the last entry in input order.
 pub fn new_kern_table(pairs: List[SdfKernPair]) -> SdfKernTable {
-    SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs))
+    sorted_kern_table(sort_and_dedup_kern_pairs(pairs))
 }
 
 /// Encodes `SdfKernTable` into the little-endian `"KRN1"` binary table format:
@@ -415,7 +471,7 @@ pub fn decode_kern_table(data: Bytes) -> Result[SdfKernTable, String] {
         )
         i = i + 1
     }
-    Ok(SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs)))
+    Ok(new_kern_table(pairs))
 }
 
 /// Decodes a compact packed-16 kerning table of 8-byte records:
@@ -438,12 +494,27 @@ pub fn decode_kern_pairs_packed16(data: Bytes) -> Result[SdfKernTable, String] {
         list.push(mut pairs, SdfKernPair(left: key >> 16, right: key & 0xffffu32, delta_em: delta))
         i = i + 1
     }
-    Ok(SdfKernTable(pairs: sort_and_dedup_kern_pairs(pairs)))
+    Ok(new_kern_table(pairs))
 }
 
-/// Binary searches `table.pairs` for `(left, right)` in O(log N), zero-alloc.
+/// Each block covers 64 consecutive right scalars for one ASCII left scalar.
+/// The number of lower set bits is the offset from its first sorted pair.
+/// Other pairs use full-width binary search.
 /// Returns `0.0` when no kerning pair is recorded.
 pub fn lookup_kern_em(table: SdfKernTable, left: u32, right: u32) -> f32 noalloc {
+    if (left | right) < 128u32 && list.len(table.ascii) != 0 {
+        let block = kern_block(left, right)
+        if block >= list.len(table.ascii) {
+            return 0.0f32
+        }
+        let row = table.ascii[block]
+        let bit = kern_bit(right)
+        if (row.present & bit) == 0 {
+            return 0.0f32
+        }
+        let offset: u64 = int.widen(int.count_ones(row.present & (bit - 1)))
+        return table.pairs[row.first + offset].delta_em
+    }
     let mut lo: u64 = 0
     let mut hi: u64 = list.len(table.pairs)
     while lo < hi {
@@ -469,10 +540,15 @@ pub fn is_ascii_digit(cp: u32) -> bool noalloc {
 /// Returns the deterministic tabular cell advance in em-units for ASCII digits
 /// `'0'..='9'` in `m`: the maximum positive digit advance, or `0.5` if none exist.
 pub fn sdf_tabular_digit_advance(m: SdfFontMetrics) -> f32 noalloc {
+    m.glyphs.digit_advance_em
+}
+
+/// Prepare sorted glyphs once. Resolve duplicate scalars exactly as glyph lookup does.
+pub fn sdf_glyph_table(take glyphs: List[SdfGlyph]) -> SdfGlyphTable noalloc {
     let mut max_adv: f32 = 0.0f32
     let mut cp: u32 = 0x30u32
     while cp <= 0x39u32 {
-        match lookup_sdf_glyph(m, cp) {
+        match lookup_glyph(glyphs, cp) {
             Some(g) => {
                 if float.gt(g.advance, max_adv) {
                     max_adv = g.advance
@@ -482,11 +558,12 @@ pub fn sdf_tabular_digit_advance(m: SdfFontMetrics) -> f32 noalloc {
         }
         cp = cp + 1u32
     }
-    if float.gt(max_adv, 0.0f32) {
+    let advance = if float.gt(max_adv, 0.0f32) {
         max_adv
     } else {
         0.5f32
     }
+    SdfGlyphTable(entries: take glyphs, digit_advance_em: advance)
 }
 
 /// Default SDF text style with kerning enabled and proportional digits.
