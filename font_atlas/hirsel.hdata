@@ -1,0 +1,40 @@
+pkg_v1.Workspace(
+    members: ["generate"],
+    root_package: Some(Package(
+        name: "hirsel.ai/font_atlas",
+        version: "0.1.0",
+        min_hirsel: "0.6.0",
+        description: Some("TrueType to signed distance fields and ui_im glyph and kerning tables."),
+        charge: ChargeV1,
+        sources: [
+            ("atlas.hirsel", "font_atlas"),
+            ("raster.hirsel", "font_atlas"),
+            ("shape.hirsel", "font_atlas"),
+            ("source.hirsel", "font_atlas"),
+        ],
+        dependencies: [
+            ("std", Toolchain(package: "std", major: 1, authority: [])),
+            ("ui_im", Published(
+                package: "hirsel.ai/ui_im",
+                major: 1,
+                root: "sha256:db05a686387629bc9479095ddf53d95cb895a2caf93776c337cb358ba942b552",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/ui_im",
+                    rev: "3a071eb9071489e1b48a26511a2740122e3f7abc",
+                ),
+                authority: [],
+            )),
+            ("ui_text", Published(
+                package: "hirsel.ai/ui_text",
+                major: 0,
+                root: "sha256:cf809f5f2650f29961763dd28e3e27560dea8e4c87ecd362b9902ee308c6c2d7",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/ui",
+                    rev: "34f0d2ab012012a3d28fcf1a3d02c0b42aa4b280",
+                    dir: Some("ui_text"),
+                ),
+                authority: [],
+            )),
+        ],
+    )),
+)

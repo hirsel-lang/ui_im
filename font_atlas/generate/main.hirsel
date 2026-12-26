@@ -1,0 +1,35 @@
+pub fn main(dir: Dir, argv: Args, out: Stdout) -> Result[(), String] waits {
+    let n = args.len(argv)
+    if n < 3 || n % 2 == 0 {
+        return Error("usage: generate OUTPUT.hirsel NAME FONT.ttf [NAME FONT.ttf ...]")
+    }
+    let dest = option.unwrap(args.get(argv, 0))
+    let mut names: List[String] = list.new()
+    let mut fonts: List[Bytes] = list.new()
+    for i in 0 .. n / 2 {
+        let name = option.unwrap(args.get(argv, 1 + i * 2))
+        let path = option.unwrap(args.get(argv, 2 + i * 2))
+        let mut data: Bytes = list.new()
+        if let Error(_) = std.file.read(dir, mut data, path) {
+            return Error("could not read \(path)")
+        }
+        list.push(mut names, string.from(name))
+        list.push(mut fonts, take data)
+    }
+    let options = font_atlas.defaults()
+    let atlas = font_atlas.build(take fonts, options)?
+    let source = font_atlas.hirsel_source(atlas, names)?
+    if let Error(_) = std.file.write(dir, dest, string.as_bytes(source)) {
+        return Error("could not write \(dest)")
+    }
+    let width = atlas.width
+    let height = atlas.height
+    let count = list.len(options.codepoints)
+    let _ = stdout.write(out, "\(dest) \(width)x\(height) R8\n")
+    for i in 0 .. list.len(names) {
+        let name = view names[i]
+        let pairs = list.len(atlas.faces[i].kerning) / 8
+        let _ = stdout.write(out, "\(name) \(count) glyphs, \(pairs) kerning pairs\n")
+    }
+    Ok(())
+}

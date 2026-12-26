@@ -76,6 +76,8 @@ Consecutive quads sharing `(texture_id, pipeline_mode, clip)` are automatically 
 
 ## SDF Font Metrics Binary Format
 
+Use the separate [font_atlas](font_atlas/README.md) package to generate an R8 texture, metrics and kerning from local TrueType files at build time.
+
 Caller-supplied signed-distance font atlases follow Chris Green (SIGGRAPH 2007): the atlas stores normalized signed distance where `0.5` is the glyph edge and `distance_range` is the full spread in atlas texels. In the fragment shader, decode `px_range = f32(flags >> 16) / 256.0`, compute `w = 0.5 / max(px_range, 1.0)`, and evaluate `alpha = smoothstep(0.5 - w, 0.5 + w, sample_sd)`.
 
 ### Header (`44` bytes, little-endian)
