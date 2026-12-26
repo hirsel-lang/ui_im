@@ -1,14 +1,4 @@
-//! Bake static, left-to-right TrueType faces into one R8 texture and ui_im.font tables.
-
-pub type Options {
-    codepoints: List[u32],
-    atlas_width: u64,
-    em_px: i32,
-    spread: i32,
-    oversample: i32,
-    min_ink_gap_em: f64,
-    tabular_digits: bool,
-}
+//! Encode a ui_text signed-distance atlas for the ui_im.font decoders.
 
 pub type Face {
     sha256: String,
@@ -25,7 +15,7 @@ pub type Atlas {
     faces: List[Face],
 }
 
-pub fn defaults() -> Options {
+pub fn defaults() -> ui_text.sdf.Options {
     let mut cps: List[u32] = list.new()
     for cp in 32u32 .. 127 {
         list.push(mut cps, cp)
@@ -37,7 +27,7 @@ pub fn defaults() -> Options {
     for cp in extra {
         list.push(mut cps, cp)
     }
-    Options(
+    ui_text.sdf.Options(
         codepoints: take cps,
         atlas_width: 1024,
         em_px: 48,
@@ -48,194 +38,82 @@ pub fn defaults() -> Options {
     )
 }
 
-type Baked {
-    sha256: String,
-    cap_height_em: f32,
-    x_height_em: f32,
-    metrics: ui_im.font.SdfFontMetrics,
-    kerning: Bytes,
-}
-
-fn height_of(font: ui_text.ttf.TtfFont, cp: u32) -> f32 {
-    let gid = ui_text.ttf.glyph_index(font, cp)
-    if gid == 0 {
-        return 0.0
-    }
-    let height: f32 = float.from_int(ui_text.ttf.bounds(font, gid).top)
-    height / float.from_int(font.metrics.units_per_em)
-}
-
-fn bake_face(take data: Bytes, options: Options, mut tiles: List[Tile]) -> Result[Baked, String] {
-    let hash = std.sha256.hex(data)
-    let Ok(font) = ui_text.ttf.parse(take data) else {
-        return Error("expected a static TrueType font with glyf outlines")
-    }
-    let layout = ui_text.otl.layout_new(font)
-    let plan = features(font.data, layout, options.tabular_digits)
-    let mut buf = ui_text.otl.buffer_new()
-    let units: f32 = float.from_int(font.metrics.units_per_em)
-    let em: f32 = float.from_int(options.em_px)
-    let ascent: f32 = float.from_int(font.metrics.ascent)
-    let descent: f32 = float.from_int(font.metrics.descent)
-    let gap: f32 = float.from_int(font.metrics.line_gap)
-    let mut metrics = ui_im.font.SdfFontMetrics(
-        texture_id: 0,
-        atlas_width: float.from_int(options.atlas_width),
-        atlas_height: 0.0,
-        em_size: em,
-        line_height: (ascent - descent + gap) / units,
-        ascent: ascent / units,
-        descent: -descent / units,
-        distance_range: float.from_int(options.spread),
-        glyphs: list.new(),
-    )
-    let mut profiles: List[Profile] = list.new()
-    let mut digit: Option[i32] = None
-    for cp in options.codepoints {
-        shape(font, layout, plan, mut buf, cp, None)
-        if list.len(buf.info) != 1 || buf.info[0].gid == 0 {
-            return Error("missing or non-single glyph for codepoint \(cp)")
-        }
-        let advance = buf.places[0].advance
-        if options.tabular_digits && ui_im.font.is_ascii_digit(cp) {
-            if let Some(expected) = digit {
-                if advance != expected {
-                    return Error("font has no uniform tabular figures")
-                }
-            }
-            digit = Some(advance)
-        }
-        let (tile, profile) = rasterize(font, buf.info[0].gid, options, advance)?
+fn encode_metrics(atlas: ui_text.sdf.Atlas, face: ui_text.sdf.Face) -> Bytes {
+    let width: f32 = float.from_int(atlas.width)
+    let height: f32 = float.from_int(atlas.height)
+    let em: f32 = float.from_int(atlas.em_px)
+    let mut glyphs: List[ui_im.font.SdfGlyph] = list.with_capacity(list.len(face.glyphs))
+    for g in face.glyphs {
+        let tile = g.tile
         list.push(
-            mut metrics.glyphs,
+            mut glyphs,
             ui_im.font.SdfGlyph(
-                codepoint: cp,
-                u0: 0.0,
-                v0: 0.0,
-                u1: 0.0,
-                v1: 0.0,
-                bearing_x: float.from_int(tile.left) / em,
-                bearing_y: float.from_int(tile.top) / em,
+                codepoint: g.codepoint,
+                u0: float.from_int(tile.x) / width,
+                v0: float.from_int(tile.y) / height,
+                u1: float.from_int(tile.x + tile.width) / width,
+                v1: float.from_int(tile.y + tile.height) / height,
+                bearing_x: float.from_int(g.left) / em,
+                bearing_y: float.from_int(g.top) / em,
                 width: float.from_int(tile.width) / em,
                 height: float.from_int(tile.height) / em,
-                advance: float.from_int(advance) / units,
+                advance: g.advance_em,
             ),
         )
-        list.push(mut tiles, take tile)
-        list.push(mut profiles, take profile)
     }
-    Ok(Baked(
-        sha256: take hash,
-        cap_height_em: height_of(font, 72),
-        x_height_em: height_of(font, 120),
-        metrics: take metrics,
-        kerning: kerning(font, layout, plan, mut buf, profiles, options),
-    ))
+    let mut out: Bytes = list.new()
+    ui_im.font.encode_sdf_metrics(
+        mut out,
+        ui_im.font.SdfFontMetrics(
+            texture_id: 0,
+            atlas_width: width,
+            atlas_height: height,
+            em_size: em,
+            line_height: face.line.ascent - face.line.descent + face.line.gap,
+            ascent: face.line.ascent,
+            descent: -face.line.descent,
+            distance_range: float.from_int(atlas.spread),
+            glyphs: take glyphs,
+        ),
+    )
+    take out
 }
 
-type Placement {
-    x: u64,
-    y: u64,
+fn packed_pairs(pairs: List[ui_text.sdf.KernPair]) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(pairs) * ui_im.font.SDF_KERN_PACKED16_STRIDE)
+    for pair in pairs {
+        list.put_word_le(mut out, (pair.left << 16) | pair.right)
+        list.put_word_le(mut out, float.to_bits32(pair.delta_em))
+    }
+    take out
 }
 
-fn pack_tiles(tiles: List[Tile], width: u64) -> (List[Placement], u64) {
-    let mut order: List[(u64, u64)] = list.new()
-    let mut places: List[Placement] = list.new()
-    list.fill(mut places, list.len(tiles), Placement(x: 0, y: 0))
-    for i in 0 .. list.len(tiles) {
-        if tiles[i].height > 0 {
-            list.push(mut order, (int.U64_MAX - tiles[i].height, i))
+/// The compact pair format holds two BMP scalars in one word.
+pub fn build(take fonts: List[Bytes], options: ui_text.sdf.Options) -> Result[Atlas, String] {
+    for cp in options.codepoints {
+        if cp > 0xffff {
+            return Error("packed16 kerning requires BMP scalars")
         }
     }
-    list.sort_ordered(mut order)
-    let mut x = 0u64
-    let mut y = 0u64
-    let mut shelf = 0u64
-    for (_, i) in order {
-        if x + tiles[i].width + 1 > width {
-            x = 0
-            y += shelf + 1
-            shelf = 0
-        }
-        places[i] = Placement(x: x, y: y)
-        shelf = std.order.max(shelf, tiles[i].height)
-        x += tiles[i].width + 1
+    let mut hashes: List[String] = list.with_capacity(list.len(fonts))
+    for data in fonts {
+        list.push(mut hashes, std.sha256.hex(data))
     }
-    (take places, (y + shelf + 4) / 4 * 4)
-}
-
-fn finish(take baked: List[Baked], tiles: List[Tile], width: u64) -> Atlas {
-    let (places, height) = pack_tiles(tiles, width)
-    let mut pixels: Bytes = list.with_capacity(width * height)
-    list.fill(mut pixels, width * height, 0)
-    let mut faces: List[Face] = list.new()
-    let mut index = 0u64
-    for take face in take baked {
-        let Baked(
-            sha256: take hash,
-            cap_height_em,
-            x_height_em,
-            metrics: take raw,
-            kerning: take pairs,
-        ) = take face
-        let mut m = take raw
-        m.atlas_height = float.from_int(height)
-        for i in 0 .. list.len(m.glyphs) {
-            let at = places[index]
-            let tile = view tiles[index]
-            for y in 0 .. tile.height {
-                let row = list.slice(tile.pixels, y * tile.width, (y + 1) * tile.width)
-                list.copy_from_slice(mut pixels, (at.y + y) * width + at.x, row)
-            }
-            m.glyphs[i].u0 = float.from_int(at.x) / m.atlas_width
-            m.glyphs[i].v0 = float.from_int(at.y) / m.atlas_height
-            m.glyphs[i].u1 = float.from_int(at.x + tile.width) / m.atlas_width
-            m.glyphs[i].v1 = float.from_int(at.y + tile.height) / m.atlas_height
-            index += 1
-        }
-        let mut metrics: Bytes = list.new()
-        ui_im.font.encode_sdf_metrics(mut metrics, m)
+    let atlas = ui_text.sdf.build(take fonts, options)?
+    let mut faces: List[Face] = list.with_capacity(list.len(atlas.faces))
+    for i in 0 .. list.len(atlas.faces) {
+        let face = view atlas.faces[i]
         list.push(
             mut faces,
             Face(
-                sha256: take hash,
-                cap_height_em: cap_height_em,
-                x_height_em: x_height_em,
-                metrics: take metrics,
-                kerning: take pairs,
+                sha256: replace(mut hashes[i], string.new()),
+                cap_height_em: face.cap_height_em,
+                x_height_em: face.x_height_em,
+                metrics: encode_metrics(atlas, face),
+                kerning: packed_pairs(face.kerning),
             ),
         )
     }
-    Atlas(width: width, height: height, r8: take pixels, faces: take faces)
-}
-
-/// Faces retain input order. Codepoints must be strictly increasing BMP scalars
-/// for ui_im.font.decode_kern_pairs_packed16.
-pub fn build(take fonts: List[Bytes], options: Options) -> Result[Atlas, String] {
-    if list.len(fonts) == 0 || list.len(options.codepoints) == 0 {
-        return Error("expected fonts and codepoints")
-    }
-    if options.atlas_width == 0
-        || options.em_px < 1
-        || options.spread < 1
-        || options.oversample < 1
-        || !std.float.is_finite(options.min_ink_gap_em)
-        || float.lt(options.min_ink_gap_em, 0.0) {
-        return Error("invalid atlas dimensions or ink gap")
-    }
-    for i in 0 .. list.len(options.codepoints) {
-        let cp = options.codepoints[i]
-        if cp > 65535
-            || (cp >= 0xd800 && cp <= 0xdfff)
-            || (i > 0 && cp <= options.codepoints[i - 1]) {
-            return Error("expected sorted unique BMP scalars")
-        }
-    }
-    let mut tiles: List[Tile] = list.new()
-    let mut faces: List[Baked] = list.new()
-    for take data in take fonts {
-        let face = bake_face(take data, options, mut tiles)?
-        list.push(mut faces, take face)
-    }
-    Ok(finish(take faces, tiles, options.atlas_width))
+    let ui_text.sdf.Atlas(width, height, r8: take pixels, ..) = take atlas
+    Ok(Atlas(width: width, height: height, r8: take pixels, faces: take faces))
 }

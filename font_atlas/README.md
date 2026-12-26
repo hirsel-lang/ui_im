@@ -1,6 +1,6 @@
 # hirsel.ai/font_atlas
 
-Bake static TrueType faces into one R8 signed-distance texture and a pair of binary tables per face. The generator and the library run entirely in Hirsel. Only the generated data and the `ui_im.font` decoders are needed at runtime.
+Generate an R8 texture and binary tables for `ui_im.font` in pure Hirsel. The [ui_text.sdf](https://github.com/hirsel-lang/ui/tree/23d053e3497eb34ff66c271b638b1a4a187930b9/ui_text) library owns TrueType shaping, rasterization, ink spacing and packing. GPU clients that want raw placements, glyph metrics and kerning can use it directly. This adapter encodes the tables and writes the Hirsel asset. Only the generated data and the `ui_im.font` decoders are needed at runtime.
 
 ## Generate a Hirsel asset
 
@@ -26,6 +26,4 @@ Upload the pixels once at `TYPE_ATLAS_WIDTH` by `TYPE_ATLAS_HEIGHT`. Use the sam
 
 Bind `hirsel.ai/font_atlas@0` from the `font_atlas` directory of this repository in an asset builder. Pass an ordered `List[Bytes]` of font files to `font_atlas.build(take fonts, options)`. The returned atlas contains `width`, `height`, `r8` and `faces` in input order. Each face supplies `metrics` (SDF1), `kerning` (packed16), heights and a source SHA-256. To embed the result, call `font_atlas.hirsel_source(atlas, names)`.
 
-`font_atlas.defaults()` selects printable ASCII plus `°·×–—…←↑→↓`, 48 texels per em, 8× oversampling on each axis, a full distance range of 12 texels, and 1024-wide shelves. Custom codepoints must be sorted, unique BMP scalars. Each must shape to one available glyph. The tabular option enables `tnum` and checks uniform digit advances.
-
-The baker uses `ui_text` for TrueType simple and compound outlines, Latin or default OpenType substitutions and GPOS kerning with a legacy kern fallback. It samples signed Euclidean distances from half-coverage ink and limits negative adjustments so shared ink rows keep a 0.03 em gap where the original spacing allows it. Pairs that shape to a ligature are omitted. The resulting per-scalar tables target left-to-right labels and cannot represent general run shaping, variable axes or CFF outlines.
+`font_atlas.defaults()` returns `ui_text.sdf.Options` with printable ASCII plus `°·×–—…←↑→↓`, 48 texels per em, 8× oversampling on each axis, a full distance range of 12 texels, a minimum ink gap of 0.03 em and 1024-wide shelves. Each scalar must shape to one available glyph. The tabular option enables `tnum` and checks uniform digit advances. The packed16 adapter requires sorted, unique BMP scalars. The shared baker accepts the full Unicode scalar range.

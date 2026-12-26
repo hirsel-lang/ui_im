@@ -8,8 +8,6 @@ pkg_v1.Workspace(
         charge: ChargeV1,
         sources: [
             ("atlas.hirsel", "font_atlas"),
-            ("raster.hirsel", "font_atlas"),
-            ("shape.hirsel", "font_atlas"),
             ("source.hirsel", "font_atlas"),
         ],
         dependencies: [
@@ -27,10 +25,10 @@ pkg_v1.Workspace(
             ("ui_text", Published(
                 package: "hirsel.ai/ui_text",
                 major: 0,
-                root: "sha256:cf809f5f2650f29961763dd28e3e27560dea8e4c87ecd362b9902ee308c6c2d7",
+                root: "sha256:2b0aed22419dcb2e205b8639d976a33ad13d6d81f7aca90f78fd7ff7b89cf3c8",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/ui",
-                    rev: "34f0d2ab012012a3d28fcf1a3d02c0b42aa4b280",
+                    rev: "23d053e3497eb34ff66c271b638b1a4a187930b9",
                     dir: Some("ui_text"),
                 ),
                 authority: [],
