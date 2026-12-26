@@ -73,7 +73,7 @@ fn encode_metrics(atlas: ui_text.sdf.Atlas, face: ui_text.sdf.Face) -> Bytes {
             ascent: face.line.ascent,
             descent: -face.line.descent,
             distance_range: float.from_int(atlas.spread),
-            glyphs: take glyphs,
+            glyphs: ui_im.font.sdf_glyph_table(take glyphs),
         ),
     )
     take out

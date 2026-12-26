@@ -19,8 +19,8 @@ pkg_v1.Lock(
         ("hirsel.ai/ui_im@1", LockRow(
             kind: Published(
                 version: "1.2.0",
-                root: "sha256:db05a686387629bc9479095ddf53d95cb895a2caf93776c337cb358ba942b552",
-                source: Git(url: "https://github.com/hirsel-lang/ui_im", rev: "3a071eb9071489e1b48a26511a2740122e3f7abc"),
+                root: "sha256:10a068aca653745d5b8288e3b73fc4ef581854afd5a7583a66287d44467dda80",
+                source: Git(url: "https://github.com/hirsel-lang/ui_im", rev: "67932e0f8370e2d541ff4a5ef1637fac4ea52ec1"),
             ),
             edges: ["hirsel.ai/math3d@1", "std@1"],
         )),
